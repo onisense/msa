@@ -1,0 +1,29 @@
+#version 450
+/* The finished picture at the window's size (rsx_vk_scale.inc): cubic (Catmull and Rom), widened when the picture shrinks. A plain
+ * linear blit takes a picture of 1080 lines to a window of 950 by averaging neighbours unevenly, and letters and thin lines go soft.
+ * Build: glslangValidator -V --vn rsx_vk_scale_comp_spv -o rsx_vk_scale_comp.spv.h rsx_vk_scale.comp */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D t_from;
+layout(binding = 1, rgba8) uniform writeonly image2D t_to;
+layout(push_constant) uniform P { ivec2 from, to; } p;
+float cubic(float x)
+{
+    x = abs(x);
+    return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+}
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, p.to))) return;
+    vec2 ratio = vec2(p.from) / vec2(p.to), wide = clamp(ratio, 1.0, 4.0), at = (vec2(g) + 0.5) * ratio - 0.5;
+    ivec2 a = ivec2(ceil(at - 2.0 * wide)), b = ivec2(floor(at + 2.0 * wide));
+    vec3 sum = vec3(0); float all_ = 0.0;
+    for (int y = a.y; y <= b.y; y++) {
+        float wy = cubic((float(y) - at.y) / wide.y);
+        for (int x = a.x; x <= b.x; x++) {
+            float w = wy * cubic((float(x) - at.x) / wide.x);
+            sum += w * texelFetch(t_from, clamp(ivec2(x, y), ivec2(0), p.from - 1), 0).rgb; all_ += w;
+        }
+    }
+    imageStore(t_to, g, vec4(clamp(sum / all_, 0.0, 1.0), 1.0));
+}

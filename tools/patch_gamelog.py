@@ -25,7 +25,7 @@ TRACE_DECL = 'extern "C" void port_func_trace(ppu_context* ctx, uint32_t addr);'
 
 def insert(data, target, decl, stmt):
     """Returns (data, state) with state one of 'absent', 'present', 'patched'."""
-    head = f"void {target}(ppu_context* ctx) {{\n".encode()
+    head = f"void {target}(PPU_CTX ctx) {{\n".encode()
     nl = b"\n"
     if head not in data:
         head = head.replace(b"\n", b"\r\n")

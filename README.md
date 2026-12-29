@@ -1,171 +1,150 @@
-<div align="center">
+<p align="center"><img src="docs/hero.svg" alt="MotorStorm Apocalypse for PC, Beta" width="100%"></p>
 
-<img src="assets/icon.png" width="128" height="128" alt="MotorStorm Apocalypse Recomp icon">
+**This is a Beta.** The game can be played from the menus through the festival, but expect bugs, and keep a copy of your saves.
+The Windows version has so far been tested only under Wine, not on a real Windows computer: reports are welcome.
 
-# MotorStorm Apocalypse · PC Recomp
+This is an unofficial port of *MotorStorm: Apocalypse* (PlayStation 3, `BCUS98242`). It is not an emulator: the game's own code is translated to C++
+ahead of time and compiled into a normal program, and its graphics are drawn through Vulkan. It is built on [ps3recomp](https://github.com/sp00nznet/ps3recomp).
 
-**An open, community-driven native PC port of *MotorStorm: Apocalypse* (PS3)**<br>
-static recompilation · no emulator · Direct3D 12
+> **There is no game here.** No game files, no game code, no ready-made game program. You bring your own copy of the game,
+> and the launcher builds the port from it on your computer.
 
-[![Status](https://img.shields.io/badge/status-work_in_progress-ff6a00?style=for-the-badge&labelColor=0d0d0d)](#-port-status)
-[![Progress](https://img.shields.io/badge/progress-~25%25-ff8a00?style=for-the-badge&labelColor=0d0d0d)](#-port-status)
-[![Platform](https://img.shields.io/badge/platform-windows_x64-c2410c?style=for-the-badge&labelColor=0d0d0d)](#-building)
-[![License](https://img.shields.io/badge/license-MIT-7a1505?style=for-the-badge&labelColor=0d0d0d)](LICENSE)
+## Numbers
 
-[![Built on ps3recomp](https://img.shields.io/badge/built_on-ps3recomp-ff6a00?style=flat-square&labelColor=1a0c05)](https://github.com/sp00nznet/ps3recomp)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-ffb000?style=flat-square&labelColor=1a0c05)](CONTRIBUTING.md)
-[![Title IDs](https://img.shields.io/badge/BCUS98242_·_BCES00484-1a0c05?style=flat-square&labelColor=1a0c05)](#)
+<p align="center"><img src="docs/fps.svg" alt="Average fps and the slowest second on 20 festival tracks; the same numbers are in the table below" width="100%"></p>
 
-</div>
-
-> [!IMPORTANT]
-> **This repository contains no game code or data.** You need your own copy of the game,
-> dumped and decrypted by yourself. Lifted output, ELFs, firmware modules, `.psarc` archives
-> and logs are `.gitignore`d and must never be committed.
-
----
-
-## 🔥 What is this?
-
-The game's PowerPC (PPU) code is **statically recompiled** into native x86-64 C++ with
-[ps3recomp](https://github.com/sp00nznet/ps3recomp). SPU programs are lifted to C or run in an
-SPU interpreter, firmware libraries run as recompiled LLE modules, and RSX graphics are
-translated to **Direct3D 12**. The result is a regular Windows `.exe`, not an emulator.
-
-## 📊 Port status
-
-<div align="center">
-<img src="assets/progress.svg" width="100%" alt="Port status: about 25%">
-</div>
-
-### 🏁 Latest progress: it loads into a race
-
-> Community update from **[@Killeboi](https://github.com/Killeboi)** (EU build `BCES00484` 1.06, credits to **Shad**):
->
-> - ✅ **Menus run smoothly**
-> - ✅ **Loads into a race**: the race start audio plays, and the "track loaded" audio plays too (very laggy)
-> - ❌ **Freezes on track load**, so no driving yet
-> - ⬛ The menus are 3D scenes with cartoon art drawn on top. In the recomp the 3D part is still **black**
->
-> Those changes aren't in this repository yet. They'll be merged once Killeboi uploads their files.
-
-### Subsystems
-
-| | Area | State |
-|:-:|---|---|
-| 🟢 | **PPU recompilation** | Whole EBOOT lifted: ~51 000 functions, 4.8 M lines of C++, builds with 0 errors |
-| 🟢 | **Boot / OS / HLE** | Threads, sync, VFS, `.psarc` and game updates, saves. `cellFs` rename fixed for Windows (patch 0018) |
-| 🟢 | **Firmware LLE** | `libsre` (SPURS), `libfont`, `libfontFT`, `libfreetype` run as recompiled LLE. Font em-scale fixed (0019) |
-| 🟡 | **SPU** | SPURS kernel, policy modules, edgezlib, MLAA and job modules lifted. Multistream DSP runs in the interpreter. Havok (`hka`/`hkp`) not lifted |
-| 🟡 | **Graphics (RSX → D3D12)** | 2D menus, text and logos render. Offscreen targets fixed. The 3D scene behind menus is black, and the MLAA path wastes ~60 ms/frame |
-| 🟡 | **Video** | DivX → FFmpeg MPEG-4 path added (patch 0017, needs FFmpeg DLLs). Picture not verified with the intros on yet |
-| 🔴 | **Audio** | AC-3 / MP3 not decoded (silence). Multistream crackles and lags |
-| 🔴 | **Gameplay** | Reaches race loading, freezes on track load |
-| 🔴 | **Performance** | Smooth in menus on the EU build, ~7 fps in this tree. Main thread waits on MLAA SPU jobs |
+| | Measured |
+|---|---|
+| Menus | **60 fps** |
+| Races, 16 cars, 1080p | **60 fps** on 11 of 20 tracks (slowest second 59–60); on the heaviest ones dips to **50–54** |
+| On screen with in-between frames | **144 pictures a second**, none late in the measured races |
+| Resolution | 720p, 1080p, 1440p, 4K |
 
 <details>
-<summary><b>Boot sequence (US build, this tree)</b></summary>
+<summary>All 20 tracks</summary>
 
-<br>
+| Track | Seconds 9-19 | Seconds 20-30 | Slowest second |
+|---|---:|---:|---:|
+| haight_v1 | 60.6 | 60.6 | 60 |
+| yerbabuena_v1 | 60.5 | 60.6 | 60 |
+| haight_v3 | 60.6 | 60.5 | 60 |
+| dogpatch_v2 | 60.5 | 60.6 | 60 |
+| mainline_v3 | 60.5 | 60.4 | 60 |
+| mainline_v1 | 60.2 | 60.3 | 59 |
+| transbay_v1 | 60.6 | 60.6 | 59 |
+| dogpatch_v1 | 60.6 | 60.6 | 59 |
+| dogpatch_v4 | 60.6 | 60.4 | 59 |
+| market_v1 | 60.5 | 60.4 | 59 |
+| pier_v2 | 60.6 | 60.5 | 59 |
+| yerbabuena_v2 | 60.0 | 60.6 | 58 |
+| union_v4 | 60.3 | 60.5 | 58 |
+| transbay_v2 | 60.2 | 60.6 | 56 |
+| union_v2 | 59.5 | 60.6 | 54 |
+| yerbabuena_v4 | 60.5 | 59.5 | 53 |
+| transbay_v4 | 60.2 | 55.9 | 52 |
+| interstate_v3 | 56.4 | 59.0 | 52 |
+| vertigo_v2 | 59.4 | 60.5 | 51 |
+| haight_v2 | 59.5 | 57.7 | 50 |
 
-Epilepsy warning → **PLAY / PLAY IN 3D** → auto-save notice → `evologo` + `maintitles` cutscenes →
-**"MotorStorm Apocalypse After Party"** screen with *✕ CONTINUE*.
-No crashes (`FAULT 0`, `D3D12-LOST 0`) on 10-minute runs.
-
-</details>
-
-## 🛠️ Where help is needed
-
-| # | Task | Notes |
-|:-:|---|---|
-| 1 | **Fix the freeze on track load** | Top priority: it's the only thing between us and driving |
-| 2 | **Black 3D menu scenes** | The scene reaches a GPU target, but the composited frame is mostly empty. Lighting/compose pass? |
-| 3 | **Frame output + MLAA** | Either read the GPU target back to guest memory, or composite from the GPU (`GCM_RT_BLIT_COMPOSITE=1`, done) **and** short-circuit the MLAA job (candidates `func_007E8854`, `func_007E99A0`, `func_007E89A4` wait on `[obj+0x2C]`) |
-| 4 | **Audio** | AC-3 / MP3 in `cellAdec`, Multistream lag |
-| 5 | **Video** | Verify the DivX picture with patch 0017 |
-| 6 | **Havok SPU** | Lift the multi-segment `hka` / `hkp` ELFs |
-| 7 | **Portable build scripts** | They hard-code `C:\msa-port` paths right now |
-
-Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first, then dig into [`NOTES.md`](NOTES.md).
-
-## 📁 Repository layout
-
-```text
-port/       the game project: main.cpp, game_fixes.cpp (title hooks/HLE),
-            prx_modules.cpp (LLE firmware), diag.cpp, CMakeLists.txt
-patches/    changes to ps3recomp, 0001…0019 in order (= ALL-repo-changes.patch)
-tools/      build/run scripts, ELF survey, SPU extraction + lifting, VFS builder, symbolizer
-assets/     README artwork
-NOTES.md    full engineering log: every bug, how it was verified, env vars, blockers
-            (mostly Russian; start with «ГДЕ СТОИМ» near the end)
-```
-
-## 🧱 Building
-
-**Requirements:** Windows · Visual Studio 2022 (MSVC tools) · LLVM `clang-cl` · CMake + Ninja · Python 3.12+ · optional: FFmpeg shared DLLs for video
-
-<details open>
-<summary><b>Step by step</b></summary>
-
-<br>
-
-**1. ps3recomp + patches**
-
-```bash
-git clone https://github.com/sp00nznet/ps3recomp repo
-git -C repo checkout 4e8f3ca          # v0.18.0
-git -C repo apply ../patches/ALL-repo-changes.patch
-```
-
-**2. Your own game files.** From **your own** copy, put a decrypted `EBOOT.elf` into `elf/` and
-decrypted copies of `libsre`, `libfont`, `libfontFT`, `libfreetype` (`.sprx`) into `firmware/`
-(e.g. RPCS3 → *Utilities → Decrypt PS3 Binaries*, run on copies).
-
-**3. Analyse and lift** (exact commands are in `NOTES.md`)
-
-```bash
-python repo/tools/ppu_loader.py      elf/EBOOT.elf -o analysis/loader
-python repo/tools/find_functions.py  elf/EBOOT.elf --json \
-       --seed-json analysis/loader/EBOOT.functions.json -o analysis/functions.json
-python repo/tools/ppu_lifter.py      elf/EBOOT.elf --functions analysis/functions.json \
-       --hle-stubs analysis/loader/EBOOT.imports.json \
-       --code-end 0xF52D28 --chunks 64 --output recompiled/
-```
-
-SPU: `tools/extract_spu_images.py`, `tools/lift_spurs_pms.py` · firmware: `tools/lift_libsre.sh`, `tools/lift_prx_module.sh`
-
-**4. Build**: edit the paths at the top of the script first.
-
-```bat
-tools\build_port.bat        &rem → build\port\MotorStormRecomp.exe
-```
-
-**5. Run**
-
-```bash
-tools/make_vfs.sh           # builds vfs/ from your disc dump, update and RPCS3 dev_flash
-tools/run_port.sh 300       # runs with a time limit and writes logs/port-<stamp>.log
-```
+Festival races with 16 cars at 1080p, the game capped at 60 (the cap lets through slightly more, hence 60.6), driven by the game's own autopilot. One race
+per track, about 30 seconds each, on Linux with an Intel Core i7-12650H (held at 45 W by the laptop) and an NVIDIA RTX 4060 Laptop. In-between frames were off.
+The runs come from several builds of 26 and 27 December 2026. A hot or busy computer is
+much slower: the same laptop at 92 °C, straight after compiling and with other programs open, gave only 35–46 fps on vertigo_v2.
 
 </details>
 
-## 🙌 Credits
+In-between frames are extra pictures made from the last finished one, moved on by depth and motion. They make movement smoother; the game itself still runs at up to 60.
 
-- **[ps3recomp](https://github.com/sp00nznet/ps3recomp)** by sp00nznet and contributors (MIT)
-- **[@Killeboi](https://github.com/Killeboi)**: EU port, race loading, patches 0017–0019
-- **Shad**: help on the EU port
-- **RPCS3**: reference for correct behaviour
-- Everyone in the MotorStorm community who tests, reverses and reports 🧡
+## What the port adds
 
-## ⚖️ Legal
+- **One launcher** that prepares, builds and starts the game, in English and Russian
+- **Mods**: drop a zip, 7z, rar or `.psarc` in, order them with the mouse. The game's own files are never changed
+- **Controls**: keyboard, mouse and gamepad, every key can be changed, the mouse works in the game's menus
+- **Resolution up to 4K**, edge smoothing, switches for motion blur and ambient occlusion
+- **Profile**: your nickname, its colour and a picture of your own in the game
+- **DLC and saves**: installs packs you own, keeps copies of your saves
+- 14 languages of the game itself
 
-Not affiliated with Sony Interactive Entertainment or Evolution Studios. *MotorStorm* is a
-trademark of its respective owners. No copyrighted game assets or code are distributed here;
-you must own the game. Source code in this repository is MIT-licensed.
+<p align="center">
+<img src="docs/launcher-settings.png" alt="The launcher: settings" width="49%">
+<img src="docs/launcher-controls.png" alt="The launcher: controls" width="49%">
+<img src="docs/launcher-mods.png" alt="The launcher: mods" width="49%">
+<img src="docs/launcher-setup.png" alt="The launcher: installing" width="49%">
+</p>
 
-<div align="center">
-<br>
-<img src="assets/icon.png" width="40" alt="">
-<br>
-<sub>Made by the MotorStorm community · let's get it racing on PC 🏁</sub>
-</div>
+## What you need
+
+| | |
+|---|---|
+| Processor | x86-64 with **AVX2** (Intel Haswell, AMD Ryzen or later). The game keeps 8 or more threads busy |
+| Graphics | a card with **Vulkan** and a current driver. Only NVIDIA (RTX 4060 Laptop) has been tested in races |
+| Memory | 16 GB, for building; with less it builds slowly or not at all |
+| Disk | about **30 GB** free: the port keeps its own copy of the game (about 19 GB) |
+| System | Windows 10 or 11, or a current Linux |
+| From you | a dump of your disc `BCUS98242` (a folder with `PS3_GAME`), Sony's `PS3UPDAT.PUP` and the [RPCS3](https://rpcs3.net) program, which unpacks it |
+
+Other regional versions of the game are not supported.
+
+## Installing
+
+### Windows
+
+1. Download `MotorStorm-Apocalypse-PC-Beta-…-windows.zip` from the [releases page](https://github.com/onisense/msa/releases) and unpack **all of it** into a folder you may write to, for example `D:\Games\MotorStorm`.
+2. Start **MotorStorm Launcher.exe**. Python, Qt and the compiler are inside, nothing else has to be installed. The program is not signed, so Windows may ask whether you trust it.
+3. Press **Install** and follow the steps below.
+
+### Linux
+
+1. Download `MotorStorm-Apocalypse-PC-Beta-…-linux.tar.gz` from the [releases page](https://github.com/onisense/msa/releases), unpack it and run `./start.sh`. If PySide6 is missing, it is fetched into `.venv` once.
+2. The launcher names the packages your system lacks (clang, lld, cmake, ninja, the Vulkan, SDL2, FFmpeg and glslang headers) and the command that installs them.
+3. Press **Install**.
+
+### In the launcher
+
+1. **Game disc**: choose the folder with `PS3_GAME`. The dump is only read.
+2. **Update**: the launcher downloads 01.06 from Sony's own server and checks it.
+3. **PS3 firmware**: choose `PS3UPDAT.PUP` and the RPCS3 program. A copy with settings of its own does the unpacking; your RPCS3 is left alone.
+4. **Port**: the launcher translates and compiles the game. This happens once and takes a good while, longer with little memory.
+
+Then the button says **Play**. On a track you have not driven yet the first seconds can stutter while shaders are built; they are kept for the next time.
+
+## Known limits
+
+- A steady 60 fps on **every** track with 16 cars is not reached yet, see the numbers above
+- Windows: tested under Wine only. RPCN sign-in and the redrawn menu pictures by neural network are Linux only for now
+- Online: the menus and the sign-in are there, but **online races have never been tested**
+- Split screen, AMD and Intel graphics have hardly been tested
+- 3D television mode and the PlayStation Eye camera are not supported
+
+Found something? [Open an issue](https://github.com/onisense/msa/issues) with your system, graphics card, the track, and the newest file from `logs/` (it can contain folder names of your computer: have a look before you attach it).
+
+## Building without the launcher
+
+```
+python3 tools/port.py setup        # needs elf/EBOOT.elf, firmware/*.prx and vfs/; DISC=<folder with PS3_GAME> copies the disc
+python3 tools/port.py build
+python3 tools/port.py run 0
+```
+
+A current clang (23 or later) also uses the profile `port/port.profdata` that comes with the packages; without it the game runs, but slower.
+
+| Folder | What is in it |
+|---|---|
+| `launcher.py`, `tools/` | the launcher and everything it calls, the same on both systems (`tools/host.py` holds the differences) |
+| `port/` | the program around the translated game: start, fixes, menu cursor, on-screen keyboard |
+| `repo/` | ps3recomp with the changes made for this game: Vulkan renderer, in-between frames, SPU and PPU translation |
+| `packaging/`, `tools/dev/` | how the packages, pictures and tests are made |
+| `patches/`, `NOTES.md` | the first, Direct3D 12 version from November 2026, kept for reference: this version does not use them |
+
+## Credits and licence
+
+- [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and [its contributors](repo/CONTRIBUTORS.md), MIT
+- [Killeboi](https://github.com/Killeboi) for patches to the first, Direct3D 12 version of this project, and everyone else who [contributed](https://github.com/onisense/msa/graphs/contributors)
+- illusion, for the RPCS3 patches that showed where the frame limit and the intro are
+- [MotorStorm World Online](https://discord.gg/motorstorm-world-online-1050059057274306610), the community server; its logo belongs to it
+- the counter and the on-screen keyboard use Noto Sans by Google (SIL Open Font License 1.1); the optional menu upscaler is [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN), downloaded only when you ask for it
+- RPCS3 for its documentation of the console and for unpacking the firmware; SDL, FFmpeg, glslang, Qt for Python, LLVM and llvm-mingw, each under its own licence
+
+The code here is under the [MIT licence](LICENSE); ps3recomp keeps [its own](repo/LICENSE). The Windows package also contains LLVM, CMake, Ninja, Python, Qt, SDL and FFmpeg with their licences in `toolchain/` and `python/`.
+
+MotorStorm is a trademark of Sony Interactive Entertainment. This project is not connected with or endorsed by Sony or Evolution Studios. Please own the game you play.

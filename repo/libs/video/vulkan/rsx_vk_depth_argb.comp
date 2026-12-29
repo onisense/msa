@@ -1,0 +1,41 @@
+#version 450
+// depth_as_color for the Vulkan engine (MotorStorm port): a Z24S8 depth target
+// read by the guest as a linear A8R8G8B8 texture. src is the target's R32F
+// snapshot (vk_eng_depth_snapshot); each texel becomes the bytes the guest
+// decode of the stored big-endian Z24S8 word would give: A = v>>16,
+// R = (v>>8)&0xFF, G = v&0xFF, B = stencil (0). v = round(d * 0xFFFFFF),
+// taken exactly (d = m * 2^-s, 24-bit m), like the engine's CPU store.
+//   glslangValidator -V --target-env vulkan1.0 --vn rsx_vk_depth_argb_comp_spv
+//       -o rsx_vk_depth_argb_comp.spv.h rsx_vk_depth_argb.comp
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform PC { uvec2 size; } pc;
+
+uint round24(float d)
+{
+    if (d >= 1.0) return 0xFFFFFFu;
+    if (!(d > 0.0)) return 0u;
+    const uint b = floatBitsToUint(d);
+    const uint e = (b >> 23) & 0xFFu;
+    const uint m = (b & 0x7FFFFFu) | (e != 0u ? 0x800000u : 0u);
+    const uint s = 150u - max(e, 1u);          // >= 24: d < 1
+    if (s >= 64u) return 0u;
+    uint hi, lo;
+    umulExtended(m, 0xFFFFFFu, hi, lo);        // m * (2^24 - 1), < 2^48
+    const uint h = s - 1u;                     // + 2^(s-1): round half up
+    uint carry;
+    lo = uaddCarry(lo, h < 32u ? (1u << h) : 0u, carry);
+    hi = hi + carry + (h >= 32u ? (1u << (h - 32u)) : 0u);
+    if (s >= 32u) return hi >> (s - 32u);
+    return (lo >> s) | (hi << (32u - s));
+}
+
+void main()
+{
+    const uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    const uint v = round24(texelFetch(src, ivec2(p), 0).r);
+    imageStore(dst, ivec2(p),
+               vec4(float((v >> 8) & 0xFFu), float(v & 0xFFu), 0.0, float(v >> 16)) / 255.0);
+}

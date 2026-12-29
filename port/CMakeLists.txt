@@ -18,6 +18,42 @@ if(NOT CMAKE_GENERATOR MATCHES "Ninja" AND NOT DEFINED ENV{CMAKE_GENERATOR})
     message(STATUS "Tip: use -G Ninja for faster builds")
 endif()
 
+# Profile-guided optimisation (clang), for the lifted code and the runtime alike.
+#   PORT_PGO=gen  an instrumented build; MSA_PGO_WRITE=<s> writes its counters after <s> seconds
+#   PORT_PGO=use  compile with PORT_PGO_PROFILE (tools/dev/pgo.sh does both steps)
+# Counters are sampled: five SPU threads incrementing the same lines would crawl.
+set(PORT_PGO "off" CACHE STRING "off, gen or use")
+set(PORT_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/../build/pgo/port.profdata" CACHE FILEPATH "merged profile for PORT_PGO=use")
+if(PORT_PGO STREQUAL "gen")
+    add_compile_options(-fprofile-generate "SHELL:-mllvm -sampled-instrumentation" "SHELL:-mllvm -disable-vp=true")
+    add_link_options(-fprofile-generate)
+elseif(PORT_PGO STREQUAL "use")
+    if(NOT EXISTS "${PORT_PGO_PROFILE}")
+        message(FATAL_ERROR "PORT_PGO=use: no ${PORT_PGO_PROFILE}; run tools/dev/pgo.sh")
+    endif()
+    # The hash is in the command line only so that a new profile recompiles everything.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PORT_PGO_PROFILE}")
+    file(SHA256 "${PORT_PGO_PROFILE}" _pgo_hash)
+    string(SUBSTRING "${_pgo_hash}" 0 12 _pgo_hash)
+    add_compile_options("-fprofile-use=${PORT_PGO_PROFILE}" "-DPORT_PGO_HASH=${_pgo_hash}" -Wno-profile-instr-unprofiled
+                        -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+    # A profile that travels names static functions by their file alone: "spu_interp.c;f", not "/home/.../spu_interp.c;f".
+    if(PORT_PGO_PROFILE MATCHES "/port/port\\.profdata$")
+        add_compile_options("SHELL:-mllvm -static-func-full-module-prefix=false")
+    endif()
+    # Each function in a section of its own: lld then puts those that call each other next to each other, by the profile.
+    # The game's hot code is 11 MB, and its main thread waited for instructions a tenth of the time.
+    if((UNIX OR MINGW) AND NOT APPLE)
+        add_compile_options(-ffunction-sections)
+    endif()
+endif()
+
+# Distributions' clang adds a stack canary to every function with an array and CET landing pads;
+# the runtime's hot functions (an MFC command, a drain) paid for both on every call.
+if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND (UNIX OR MINGW) AND NOT APPLE)
+    add_compile_options(-fno-stack-protector -fcf-protection=none $<$<NOT:$<BOOL:${MINGW}>>:-fno-semantic-interposition>)
+endif()
+
 # ---------------------------------------------------------------------------
 # The two directories this project is built from
 # ---------------------------------------------------------------------------
@@ -78,6 +114,7 @@ add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
                  EXCLUDE_FROM_ALL)
 # MotorStorm port: the runtime too (SPU interpreter runs Multistream's DSP plugins through the
 # same helpers). See PORT_AVX2 at the SPU sources below.
+option(PORT_SPU_AVX2 "Use AVX2 and FMA for lifted SPU modules only" OFF)
 option(PORT_AVX2 "Build SPU code and the runtime for AVX2+FMA hosts (measured 2026-11-11: no gain, MLAA floats take the slow fix-up path)" OFF)
 if(PORT_AVX2 AND (NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
     target_compile_options(ps3recomp_runtime PRIVATE -mavx2 -mfma)
@@ -162,11 +199,31 @@ elseif(PORT_ENABLE_SPU)
         # here, by clang, or the tail call degrades to a plain call and a guest
         # loop that branches indirectly walks the thread stack off its guard
         # page a few thousand iterations in.
+        # Registers in locals instead of ctx->gpr (repo/tools/spu_regcache.py): the
+        # lift itself is untouched. OFF compiles it as it is, with the SPU_LS_* diagnostics.
+        option(PORT_SPU_REGCACHE "Keep SPU registers in locals within a lifted function" ON)
+        if(PORT_SPU_REGCACHE AND NOT MSVC)
+            set(_rc_tool "${PS3RECOMP_DIR}/tools/spu_regcache.py")
+            set(_rc_out "")
+            foreach(src IN LISTS SPU_LIFTED)
+                get_filename_component(_dir "${src}" DIRECTORY)
+                get_filename_component(_img "${_dir}" NAME)
+                set(_gen "${CMAKE_CURRENT_BINARY_DIR}/spu_regcache/${_img}/spu_recomp.c")
+                add_custom_command(OUTPUT "${_gen}"
+                    COMMAND ${Python3_EXECUTABLE} "${_rc_tool}" "${src}" "${_gen}"
+                    COMMAND ${CMAKE_COMMAND} -E touch "${_gen}"
+                    DEPENDS "${src}" "${_rc_tool}" "${PS3RECOMP_DIR}/tools/spu_lanes.py" VERBATIM)
+                set_property(SOURCE "${_gen}" APPEND PROPERTY OBJECT_DEPENDS "${_dir}/spu_recomp.h")
+                set_property(SOURCE "${_gen}" PROPERTY PORT_RC_DIR "${_dir}")
+                list(APPEND _rc_out "${_gen}")
+            endforeach()
+            set(SPU_LIFTED ${_rc_out})
+        endif()
         list(APPEND SPU_SOURCES ${SPU_LIFTED}
              "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         # Generated beside the lift; each is present only once its generator
         # has been run, so each is included only if it is actually here.
-        foreach(gen IN ITEMS spu_workloads.c jobmods_register.c taskset_policy_bytes.c)
+        foreach(gen IN ITEMS spu_workloads.c jobmods_register.c taskset_policy_bytes.c dsp_register.c picjobs_register.c havok_register.c lsovl_register.c)
             if(EXISTS "${SPU_DIR}/${gen}")
                 list(APPEND SPU_SOURCES "${SPU_DIR}/${gen}")
             else()
@@ -183,6 +240,13 @@ add_executable(${PROJECT_NAME}
     diag.cpp
     prx_modules.cpp
     game_fixes.cpp
+    race_clock.cpp
+    cores.cpp
+    peek.cpp
+    menu_cursor.cpp
+    osk.cpp
+    neon.cpp
+    mod_files.cpp
     stubs.cpp
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
@@ -202,16 +266,35 @@ if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
         COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)
+    foreach(src IN LISTS SPU_SOURCES)      # a rewritten file finds its header beside the lift
+        get_source_file_property(_dir "${src}" PORT_RC_DIR)
+        if(_dir)
+            set_source_files_properties("${src}" PROPERTIES INCLUDE_DIRECTORIES "${_dir};${PS3RECOMP_DIR}/runtime/spu")
+        endif()
+    endforeach()
     if(NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # MotorStorm port: -msse4.1 as well. spu_helpers.h only takes its pshufb/blendv paths
         # (spu_shufb, spu_selb) under __SSE4_1__; the runtime target gets the flag from ps3recomp,
         # but these lifted TUs did not, so every shufb in lifted SPU code ran the byte loop
         # (37% of in-exe samples in the 2026-11-08 profile).
-        # PORT_AVX2 (default ON): -mavx2 -mfma too. With __AVX2__ spu_helpers.h takes its 4-lane
+        # PORT_AVX2 or PORT_SPU_AVX2 (both default OFF): -mavx2 -mfma too. With __AVX2__ spu_helpers.h takes its 4-lane
         # float paths (fa/fm/fma, csflt, fi...) instead of the per-lane scalar ones (spu__fma_any
         # was 13% of in-exe samples, MLAA is float-heavy). The exe then needs an AVX2 CPU.
-        if(PORT_AVX2)
+        if(PORT_AVX2 OR PORT_SPU_AVX2)
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-msse4.1;-mavx2;-mfma")
+            # The native float path is chosen by reading MXCSR before every operation.
+            # ON makes it the only path (SPU_FLOAT_RZ=1, what run_port.sh sets anyway).
+            option(PORT_SPU_RZ "Lifted SPU code for SPU_FLOAT_RZ=1 only" ON)
+            if(PORT_SPU_RZ)
+                set_source_files_properties(${SPU_SOURCES} PROPERTIES
+                    COMPILE_OPTIONS "-O2;-msse4.1;-mavx2;-mfma;-mbmi;-mbmi2;-mlzcnt;-mmovbe;-frounding-math;-ffp-exception-behavior=ignore;-fdenormal-fp-math=dynamic"
+                    COMPILE_DEFINITIONS "SPU_USE_DISPATCH_MT;SPU_FLOAT_RZ_STATIC")
+                foreach(src IN LISTS SPU_SOURCES)      # spu_helpers.h, spu__x8_native
+                    if(src MATCHES "/(msngSPURS_MP3|lsovl_mp3dec_1AD00|dsp_filter_39800)/")
+                        set_source_files_properties("${src}" PROPERTIES COMPILE_DEFINITIONS "SPU_USE_DISPATCH_MT;SPU_FLOAT_RZ_STATIC;SPU_FLOAT_SOUND")
+                    endif()
+                endforeach()
+            endif()
         else()
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-msse4.1")
         endif()
@@ -223,6 +306,11 @@ endif()
 # link error, it is a "no rule to make" for a file nothing can consume.
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
+endif()
+
+# The runtime for the same CPU as the lifted code beside it.
+if(PORT_SPU_AVX2 AND (UNIX OR MINGW) AND NOT APPLE)
+    target_compile_options(ps3recomp_runtime PRIVATE -march=x86-64-v3)
 endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -240,6 +328,10 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE
     ps3recomp_runtime
 )
+if(MINGW)
+    # SDL2 and the others of the build kit (toolchain/libs): the on-screen keyboard and the mouse in the menus use it here
+    target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_PREFIX_PATH}/include")
+endif()
 
 # The runtime is C++, and on Apple also Objective-C. Letting CMake infer the
 # link language from the generated C would leave the C++ standard library out.
@@ -247,6 +339,42 @@ set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 # MotorStorm port: a link map so host RVAs from diag output can be symbolised.
 if(MSVC)
     target_link_options(${PROJECT_NAME} PRIVATE "/MAP:${CMAKE_BINARY_DIR}/MotorStormRecomp.map")
+elseif((UNIX OR MINGW) AND NOT APPLE)
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/MotorStormRecomp.map")
+endif()
+
+# MotorStorm port, Linux: present through the toolkit's Vulkan backend instead of the
+# headless null one. PS3RECOMP_RSX_VULKAN is the SDK option (see its CMakeLists); the
+# define selects the backend in main.cpp.
+if(PS3RECOMP_RSX_VULKAN)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE PS3RECOMP_RSX_VULKAN=1)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW)
+        # Intercept the direct call from the PPU lift without modifying generated code.
+        target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_007E89ECP11ppu_context")
+    endif()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW)
+    # taking and giving back a lock: the memory of the SPU jobs' records is watched there (rec_place in game_fixes.cpp)
+    foreach(f 00F52854 00F5265C)
+        target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_${f}P11ppu_context")
+    endforeach()
+    # the mouse in the menus (menu_cursor.cpp): a widget is drawn, a screen is drawn
+    foreach(f 0077C6AC 00785228)
+        target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_${f}P11ppu_context")
+    endforeach()
+    # letters drawn as large as the picture is (game_fixes.cpp): reading the size at the end of a font's name
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_00AA3308P11ppu_context")
+    # files changed by a mod and their old copies on the disk cache (mod_files.cpp)
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_006F7B88P11ppu_context")
+    # MSA_SPUS: the game's four ways into libsre that carry an SPU count or per-SPU priorities (game_fixes.cpp)
+    foreach(f 00F4D3AC 00F5100C 00F4D224 00F50BE4)
+        target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_${f}P11ppu_context")
+    endforeach()
+endif()
+if(UNIX AND NOT APPLE)
+    # the lifted code and the runtime use threads, dlopen (libvulkan, FFmpeg) and libm
+    find_package(Threads REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()
 
 # Windows system import libraries. dbghelp symbolizes crash-handler addresses
@@ -254,6 +382,9 @@ endif()
 # present are made of, and winmm is timeBeginPeriod. None of the four names
 # anything a POSIX linker can find; the D3D12 backend's own imports come in
 # through the #pragma comment(lib) in libs/video/rsx_d3d12_backend.c.
+if(MINGW)
+    target_link_options(${PROJECT_NAME} PRIVATE -static)      # libc++, libunwind and winpthread inside the program
+endif()
 if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         dbghelp
@@ -311,8 +442,31 @@ if(MSVC)
     set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "/w;/bigobj")
 else()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "-w;-ffp-contract=off")
+    # MotorStorm port: PORT_PPU_AVX2=ON builds the lifted PPU code for x86-64-v3
+    # (AVX2, FMA, BMI2, MOVBE). ppu_vmx.h then takes its four-lane float paths
+    # (vmaddfp has ~25k call sites) and fmaf is one instruction instead of a libm
+    # call. Results stay bit-identical (repo/runtime/ppu/tests/test_vmx_simd.c);
+    # -ffp-contract=off still forbids fusing what the guest did not fuse.
+    # The exe then needs an AVX2+FMA CPU (Haswell / Zen 1 or newer).
+    option(PORT_PPU_AVX2 "Build the lifted PPU code for x86-64-v3 (AVX2+FMA)" OFF)
+    if(PORT_PPU_AVX2)
+        set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "-w;-ffp-contract=off;-march=x86-64-v3;-fno-exceptions;-DPPU_FAST_STORES;-DPPU_FIXED_VM=0x100000000000ull;-DPPU_COH_AT=0xFFFFFC00000ull;-DPPU_REF_DISP8")
+        # the same addresses for the mappings themselves
+        set_source_files_properties(main.cpp PROPERTIES COMPILE_DEFINITIONS "PPU_FIXED_VM=0x100000000000ull;PPU_COH_AT=0xFFFFFC00000ull")
+        set_source_files_properties("${PS3RECOMP_DIR}/runtime/spu/spu_coherency.c" TARGET_DIRECTORY ps3recomp_runtime
+            PROPERTIES COMPILE_DEFINITIONS "PPU_COH_AT=0xFFFFFC00000ull")
+        # A lifted function keeps the guest's registers in *ctx, which no callee can reach but through the pointer
+        # it is given (PPU_CTX: noescape, restrict). clang stops looking for a leak after 100 uses of a pointer and
+        # then assumes one, so in every larger function each call -- the out-of-line half of each store among them
+        # -- made it write all registers back and read them again.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            set_property(SOURCE ${RECOMP_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-mllvm=-capture-tracking-max-uses-to-explore=100000")
+        endif()
+    else()
+        set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "-w;-ffp-contract=off")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -355,7 +509,12 @@ foreach(m IN LISTS LLE_MODULES)
         message(FATAL_ERROR "No lifted ${m} in ${LLE_DIR}/${m}; run tools/lift_prx_module.sh")
     endif()
     # each lift has its own header defining the same types: one include dir per module's TUs
-    set_source_files_properties(${_src} PROPERTIES COMPILE_OPTIONS "/w;/bigobj"
+    if(MSVC)
+        set(_lle_opts "/w;/bigobj")
+    else()
+        set(_lle_opts "-w;-ffp-contract=off")
+    endif()
+    set_source_files_properties(${_src} PROPERTIES COMPILE_OPTIONS "${_lle_opts}"
         INCLUDE_DIRECTORIES "${LLE_DIR}/${m};${PS3RECOMP_DIR}/runtime/prx")
     target_sources(${PROJECT_NAME} PRIVATE ${_src})
     message(STATUS "LLE module:      ${m}")

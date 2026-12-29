@@ -1,11 +1,9 @@
 # Contributing
 
-1. **Never commit game data or generated code**: no ELF/SELF/SPRX/PRX, `.psarc`, lifted
-   `recompiled/` or `port/spu*/` output, firmware, screenshots of game assets, or logs.
-   PRs containing them will be closed.
-2. Changes to ps3recomp go into `patches/` as a new numbered patch (and regenerate
-   `ALL-repo-changes.patch`). Title-specific code goes into `port/`.
-3. Say how you verified a change: which log/run, what you saw (frame captures, fps, `FAULT` count).
-   "Built fine" is not "works".
-4. Add a short entry to `NOTES.md` (Russian or English is fine) when you find or fix something.
-5. Open an issue before big refactors so work isn't duplicated.
+1. **Never commit anything of the game or made from it**: no ELF, SELF, SPRX or PRX, no `.psarc`, no translated code (`recompiled/`, `port/spu/`), no firmware,
+   no pictures of the game's art, no logs. Pull requests with such files are closed.
+2. Code for this game only goes into `port/`, code that any PS3 game could use into `repo/`.
+3. Say how you checked a change: which track, what you saw, the fps before and after. "It compiles" is not a check.
+4. After changing the launcher run `python3 tools/dev/test_launcher_ui.py`. It opens no window. Some tests need an installed game.
+   A new text needs a line in `tools/lang/en.json`; the texts in the code are Russian.
+5. Open an issue before a large rewrite, so that nobody does the work twice.

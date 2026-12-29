@@ -1,0 +1,6 @@
+{
+ "mstream_dsp_i3dl2": ["0x37000"],
+ "mstream_dsp_filter": ["0x39800"],
+ "mstream_dsp_distortion": ["0x37000"],
+ "mstream_dsp_multi_compressor_TD": ["0x37480"]
+}

@@ -1,0 +1,163 @@
+#version 450
+/* The last picture of the game, moved on to the moment the screen shows it (rsx_vk_warp.inc). Two passes:
+ *  0  every block of the scene is sent to where it stands then; a cell there keeps the nearest that arrived;
+ *  1  every pixel of the window looks at the blocks that arrived around it, goes back along their motion and takes
+ *     the nearest surface that really comes to stand there. Where none does, something has just been uncovered:
+ *     the background around it is spread over the gap.
+ * Places are counted in texels of the scene's depth.
+ * Build: glslangValidator -V --vn rsx_vk_warp_comp_spv -o rsx_vk_warp_comp.spv.h rsx_vk_warp.comp */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D t_color;       /* the scene without the HUD, or the whole picture */
+layout(binding = 1) uniform sampler2D t_depth;
+layout(binding = 2) uniform usampler2D t_id;         /* which moving object a pixel belongs to, 0: the world */
+layout(binding = 3) uniform sampler2D t_black;       /* the HUD drawn on black and on white */
+layout(binding = 4) uniform sampler2D t_white;
+layout(binding = 5, rgba8) uniform writeonly image2D t_out;
+layout(binding = 6, std430) readonly buffer B { mat4 m[256]; } b;    /* host clip now -> host clip then */
+layout(binding = 7, std430) buffer C { uint cell[]; } c;             /* nearness << 19 | block */
+layout(push_constant) uniform P {
+    ivec4 rect;                                      /* where the picture stands in the window */
+    vec4 area;                                       /* picture (0..1) -> texels of the depth: scale, offset */
+    vec4 ndc;                                        /* texels of the depth -> ndc: scale, offset */
+    ivec2 size;                                      /* the window */
+    int warp, bgra;
+    vec4 part;                                       /* where in the picture the scene stands: from, to (texels) */
+    ivec2 cells; int k, pass;                        /* the grid, texels to a cell */
+} p;
+
+ivec2 dsize;
+ivec2 inside(vec2 t) { return clamp(ivec2(t), ivec2(0), dsize); }
+/* Where the point seen at texel `t` stands then; its nearness in z. */
+vec3 moved(vec2 t)
+{
+    ivec2 i = inside(t);
+    float d = texelFetch(t_depth, i, 0).r;
+    uint id = d >= 0.999999 ? 0u : texelFetch(t_id, i, 0).r;
+    vec4 h = b.m[id] * vec4(t * p.ndc.xy + p.ndc.zw, d, 1.0);
+    if (h.w == 0.0) return vec3(-1e6, -1e6, 0);
+    return vec3((h.xy / h.w - p.ndc.zw) / p.ndc.xy, 1.0 - d);
+}
+/* The game leaves a dark rim at the right and below: not to be carried into the picture. */
+vec2 lo() { return p.part.xy + 2.0; }
+vec2 hi() { return p.part.zw - vec2(16.0, 5.0); }
+bool drawn(vec2 t) { return all(greaterThanEqual(t, lo() - 2.0)) && all(lessThanEqual(t, hi())); }
+vec3 color(vec2 t) { return textureLod(t_color, (t - p.area.zw) / p.area.xy, 0.0).rgb; }
+/* The same, sharper: cubic (Catmull and Rom) in nine linear reads. A linear one between texels softens whatever moves. */
+vec3 color_sharp(vec2 t)
+{
+    vec2 size = vec2(textureSize(t_color, 0)), at = (t - p.area.zw) / p.area.xy * size, c = floor(at - 0.5) + 0.5, f = at - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w = w1 + w2;
+    vec2 a = (c - 1.0) / size, b = (c + w2 / w) / size, d = (c + 2.0) / size;
+    vec3 s = (textureLod(t_color, vec2(a.x, b.y), 0.0).rgb * w0.x + textureLod(t_color, b, 0.0).rgb * w.x + textureLod(t_color, vec2(d.x, b.y), 0.0).rgb * w3.x) * w.y;
+    s += (textureLod(t_color, a, 0.0).rgb * w0.x + textureLod(t_color, vec2(b.x, a.y), 0.0).rgb * w.x + textureLod(t_color, vec2(d.x, a.y), 0.0).rgb * w3.x) * w0.y;
+    s += (textureLod(t_color, vec2(a.x, d.y), 0.0).rgb * w0.x + textureLod(t_color, vec2(b.x, d.y), 0.0).rgb * w.x + textureLod(t_color, d, 0.0).rgb * w3.x) * w3.y;
+    return clamp(s, 0.0, 1.0);
+}
+/* A whole picture at the window's size, as rsx_vk_scale.comp does it. */
+float cubic(float x)
+{
+    x = abs(x);
+    return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+}
+vec3 whole(sampler2D s, vec2 uv)
+{
+    ivec2 n = textureSize(s, 0);
+    if (n == p.rect.zw) return texelFetch(s, clamp(ivec2(uv * vec2(n)), ivec2(0), n - 1), 0).rgb;
+    vec2 wide = clamp(vec2(n) / vec2(p.rect.zw), 1.0, 4.0), at = uv * vec2(n) - 0.5;
+    ivec2 a = ivec2(ceil(at - 2.0 * wide)), b = ivec2(floor(at + 2.0 * wide));
+    vec3 sum = vec3(0); float all_ = 0.0;
+    for (int y = a.y; y <= b.y; y++) {
+        float wy = cubic((float(y) - at.y) / wide.y);
+        for (int x = a.x; x <= b.x; x++) {
+            float w = wy * cubic((float(x) - at.x) / wide.x);
+            sum += w * texelFetch(s, clamp(ivec2(x, y), ivec2(0), n - 1), 0).rgb; all_ += w;
+        }
+    }
+    return clamp(sum / all_, 0.0, 1.0);
+}
+uint cell(ivec2 i) { return any(lessThan(i, ivec2(0))) || any(greaterThanEqual(i, p.cells)) ? 0u : c.cell[i.y * p.cells.x + i.x]; }
+uint near(float z) { return 1u + uint(clamp((log2(max(z, 1e-6)) + 17.0) * 480.0, 0.0, 8190.0)); }
+/* The nearest of a block's corners speaks for it. */
+vec2 speaker(ivec2 g)
+{
+    vec2 best = vec2(g * p.k) + 0.5; float d = 2.0;
+    for (int j = 0; j < 4; j++) {
+        ivec2 t = g * p.k + ivec2(j & 1, j >> 1) * (p.k - 1);
+        float e = texelFetch(t_depth, inside(vec2(t)), 0).r;
+        if (e < d) { d = e; best = vec2(t) + 0.5; }
+    }
+    return best;
+}
+vec2 block(uint v) { v &= 0x7FFFFu; return speaker(ivec2(int(v) % p.cells.x, int(v) / p.cells.x)); }
+
+vec3 scene(vec2 q)
+{
+    ivec2 g = ivec2(q) / p.k;
+    ivec2 half_ = ivec2(greaterThanEqual(ivec2(q) % p.k * 2, ivec2(p.k))) * 2 - 1;
+    vec2 best = vec2(0); float z = -1.0, e = 1e9; vec2 rough = q; uint last = 0u, code = 0u;
+    for (int j = 0; j < 6; j++) {
+        ivec2 o = j == 0 ? ivec2(0) : j == 1 ? ivec2(half_.x, 0) : j == 2 ? ivec2(0, half_.y) : j == 3 ? half_ : j == 4 ? ivec2(-half_.x, 0) : ivec2(0, -half_.y);
+        uint v = cell(g + o);
+        if (v == 0u || v == last || (z >= 0.0 && (v >> 19) <= code)) continue;       /* only what is nearer can still win */
+        last = v;
+        vec2 s = block(v);
+        vec2 t = q - (moved(s).xy - s);
+        for (int n = 0; n < 3; n++) {
+            vec3 m = moved(t);
+            float r = length(m.xy - q);
+            if (r < (n < 2 ? 0.25 : 1.0)) {
+                if (!drawn(t)) break;
+                if (m.z > z) { z = m.z; best = t; code = near(z) + 10u; } break; }
+            if (n == 2 && r < e) { e = r; rough = t; }
+            t += q - m.xy;
+        }
+    }
+    if (z >= 0.0) return color_sharp(best);
+    /* Uncovered just now. The nearest arrivals in eight directions; the background among them, by distance. */
+    const vec2 dir[8] = vec2[8](vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1), vec2(.7,.7), vec2(-.7,.7), vec2(.7,-.7), vec2(-.7,-.7));
+    vec2 at[8]; float far[8], len[8]; float back = 1e9;
+    for (int j = 0; j < 8; j++) {
+        far[j] = -1.0;
+        for (int n = 1; n < 40; n += 1 + n / 6) {
+            uint v = cell(g + ivec2(dir[j] * float(n)));
+            if (v == 0u) continue;
+            at[j] = block(v); far[j] = 1.0 - texelFetch(t_depth, inside(at[j]), 0).r; len[j] = float(n);
+            back = min(back, far[j]);
+            break;
+        }
+    }
+    vec3 sum = vec3(0); float w = 0.0;
+    for (int j = 0; j < 8; j++) if (far[j] >= 0.0 && far[j] <= back * 2.5 + 1e-5) {
+        float k = 1.0 / (len[j] * len[j]);
+        sum += k * color(clamp(at[j] + dir[j] * 2.0, lo(), hi())); w += k;
+    }
+    return w > 0.0 ? sum / w : color(clamp(rough, lo(), hi()));
+}
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    dsize = textureSize(t_depth, 0) - 1;
+    if (p.pass == 0) {
+        if (any(greaterThanEqual(g, p.cells))) return;
+        vec2 s = speaker(g);
+        if (!drawn(s)) return;
+        vec3 m = moved(s);
+        ivec2 to = ivec2(floor(m.xy)) / p.k;
+        if (any(lessThan(m.xy, vec2(0))) || any(greaterThanEqual(to, p.cells))) return;
+        atomicMax(c.cell[to.y * p.cells.x + to.x], near(m.z) << 19 | uint(g.y * p.cells.x + g.x));
+        return;
+    }
+    if (any(greaterThanEqual(g, p.size))) return;
+    vec4 o = vec4(0, 0, 0, 1);
+    if (all(greaterThanEqual(g, p.rect.xy)) && all(lessThan(g, p.rect.xy + p.rect.zw))) {
+        vec2 uv = (vec2(g - p.rect.xy) + 0.5) / vec2(p.rect.zw);
+        vec2 q = uv * p.area.xy + p.area.zw;
+        if (p.warp == 0) o.rgb = whole(t_color, uv);
+        else {
+            o.rgb = all(greaterThan(q, p.part.xy)) && all(lessThan(q, p.part.zw)) ? scene(q) : whole(t_color, uv);
+            vec3 k = whole(t_black, uv), w = whole(t_white, uv);
+            o.rgb = k + (w - k) * o.rgb;
+        }
+    }
+    imageStore(t_out, g, p.bgra != 0 ? o.bgra : o);
+}

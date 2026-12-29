@@ -30,6 +30,14 @@
 
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
+#if (defined(__linux__) || defined(PS3_MINGW))
+#include <string>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+#endif
+#include <chrono>
+#include <time.h>
 #include "ppu_recomp.h"
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -37,6 +45,9 @@
  * passthrough to <windows.h>; off Windows the toolkit's shim supplies the same
  * names over pthreads and mmap, so the call sites below are written once. */
 #include "win32_compat.h"
+#if (defined(__linux__) || defined(PS3_MINGW)) && defined(PS3RECOMP_RSX_VULKAN)
+#include "ps3emu/ps3_ftrace.h"
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -59,6 +70,11 @@
  * there is nothing to shim: the 15.6 ms default timer granularity this works
  * around is a Windows problem. */
 #include <timeapi.h>
+#ifdef PS3_MINGW
+/* GetTickCount64 moves on in steps of 15.6 ms: no clock for a picture every 16.7. */
+static ULONGLONG host_ms(void) { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (ULONGLONG)t.tv_sec * 1000u + (ULONGLONG)t.tv_nsec / 1000000u; }
+#define GetTickCount64 host_ms
+#endif
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -83,7 +99,9 @@ void     cellGame_init_from_paramsfo(const char* sfo_path);  /* cellGame.c: real
 void     cellfs_add_path_mapping(const char* ps3_prefix, const char* host_path); /* libs/filesystem/cellFs.c */
 void     port_hang_watchdog_start(void);       /* port/diag.cpp: PS3_HANG_DUMP=<s> */
 void     port_host_wwatch_arm(void);           /* port/diag.cpp: PS3_HOST_WWATCH=<ea> */
+void     port_profiler_start(void);            /* port/diag.cpp: PS3_PROF=<ms> */
 int32_t  cellSysmoduleLoadModule(uint16_t id); /* libs/system/cellSysmodule.c */
+void     port_register_race_clock(void);      /* port/race_clock.cpp: 01.06 race state */
 void     port_register_game_fixes(void);       /* port/game_fixes.cpp: HLE overrides */
 void     ps3_host_quit(const char* why);      /* cellSysutil.c: REQUEST_EXITGAME, then exit 0 */
 
@@ -115,8 +133,11 @@ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
 int      cellGcm_take_flip_pending(void);
+void     cellGcm_flip_before_commands(int on);
+void     cellGcm_fifo_kick_wait(unsigned ms);
 void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
 unsigned cellGcm_flip_request_count(void);
+unsigned long long cellGcm_flip_limit_remaining_ns(void);
 }
 
 /* ---------------------------------------------------------------------------
@@ -126,7 +147,7 @@ unsigned cellGcm_flip_request_count(void);
  * path anywhere else -- the same selection runtime/host/host_posix.c and the
  * toolkit's boot harness make. All three expose the same three entry points,
  * so the frame clock below is backend-agnostic. */
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(PS3_MINGW)
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
@@ -142,6 +163,18 @@ extern "C" int  rsx_metal_backend_pump_messages(void);
 #  define rsx_backend_present rsx_metal_backend_present
 #  define rsx_backend_pump    rsx_metal_backend_pump_messages
 #  define RSX_BACKEND_NAME    "Metal"
+#elif defined(PS3RECOMP_RSX_VULKAN)
+/* MotorStorm port, Linux: the toolkit's opt-in Vulkan backend (-DPS3RECOMP_RSX_VULKAN=ON).
+ * It renders offscreen and shows frames in an SDL2 window when PS3RECOMP_VK_WINDOW=1;
+ * the run script and the launcher set that, plus PS3RECOMP_VK_GUEST_PROGRAMS=1. */
+extern "C" int  rsx_vulkan_backend_init(uint32_t w, uint32_t h, const char* title);
+extern "C" void rsx_vulkan_backend_present(void);
+extern "C" int  rsx_vulkan_backend_pump_messages(void);
+extern "C" void rsx_vulkan_backend_set_caption(const char* text);
+#  define rsx_backend_init    rsx_vulkan_backend_init
+#  define rsx_backend_present rsx_vulkan_backend_present
+#  define rsx_backend_pump    rsx_vulkan_backend_pump_messages
+#  define RSX_BACKEND_NAME    "Vulkan"
 #else
 extern "C" int  rsx_null_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_null_backend_present(void);
@@ -197,6 +230,9 @@ static void present_guest_frame(void)
 
 static DWORD WINAPI frame_clock(LPVOID)
 {
+#if (defined(__linux__) || defined(PS3_MINGW))
+    pthread_setname_np(pthread_self(), "gcm-fifo");      /* cores.cpp looks for it */
+#endif
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 
@@ -204,12 +240,91 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
+    /* The movie player's handshake with the RSX (labels 0x5B..0x60) needs the RSX to really wait: see GCM_SEMA_ACQUIRE_FROM. */
+    if (!getenv("GCM_SEMA_ACQUIRE")) { setenv("GCM_SEMA_ACQUIRE", "1", 0); setenv("GCM_SEMA_ACQUIRE_MS", "100", 0); setenv("GCM_SEMA_ACQUIRE_FROM", "500", 0); }
+    { const char* e = getenv("MSA_FLIP_FIRST"); cellGcm_flip_before_commands(!(e && *e == '0')); }
     unsigned  last_flip = 0;
     ULONGLONG next_tick = GetTickCount64();
+    /* MotorStorm port: vblank at 60 Hz (1000/60 ms), not every 16 ms
+     * (62.5 Hz): the beat is kept as t0 + n * 1000 / 60. */
+    const ULONGLONG tick_t0 = next_tick;
+    ULONGLONG tick_n = 0;
+    /* MotorStorm port: guest frames per second, every 5 s to the log ([fps]) and, on the
+     * Vulkan backend, to the window caption. */
+    ULONGLONG fps_t0 = next_tick;
+    unsigned fps_f0 = 0;
+    LONG presents0 = 0;
+    // Opt-in trace for frame pacing. Record completion on this thread,
+    // independent of window visibility and the guest's own time base.
+    using FrameClock = std::chrono::steady_clock;
+    const char* trace_path = getenv("MSA_FRAME_TIMES");
+    FILE* frame_log = nullptr;
+    FrameClock::time_point prev_present{};
+    if (trace_path && *trace_path) {
+        frame_log = fopen(trace_path, "wx");
+        if (frame_log) { setvbuf(frame_log, nullptr, _IOLBF, 1 << 12); fprintf(frame_log, "flip,present,interval_us\n"); }   // read while running (tools/dev)
+        else perror("MSA_FRAME_TIMES");
+    }
+    // A flip reached by the final drain can leave its pending bit set
+    // until the next iteration. Only present a new sequence number.
+    auto present_new_flip = [&]() {
+        const unsigned fc = cellGcm_flip_request_count();
+        if (fc != last_flip) {
+#if (defined(__linux__) || defined(PS3_MINGW)) && defined(PS3RECOMP_RSX_VULKAN)
+            const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
+#endif
+            present_guest_frame();
+#if (defined(__linux__) || defined(PS3_MINGW)) && defined(PS3RECOMP_RSX_VULKAN)
+            if (ft_t0) ps3_ft_span(PS3_FT_PRESENT, 0, 0, fc, ft_t0, ps3_ft_now());
+#endif
+            if (frame_log) {
+                const auto end = FrameClock::now();
+                if (prev_present != FrameClock::time_point{}) {
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(end - prev_present);
+                    fprintf(frame_log, "%u,%ld,%lld\n", fc, (long)g_frames_presented, (long long)us.count());
+#ifdef _WIN32
+                    fflush(frame_log);           // no line buffering there
+#endif
+                }
+                prev_present = end;
+            }
+            last_flip = fc;
+        }
+    };
 
     for (;;) {
+#if (defined(__linux__) || defined(PS3_MINGW)) && defined(PS3RECOMP_RSX_VULKAN)
+        // A new guest flip or FIFO label need not wait another four milliseconds.
+        // MotorStorm port: woken at once when a guest thread publishes a new
+        // FIFO put (cellGcmSys.c, gcm_kick_on_new_put); 1 ms at most otherwise.
+        cellGcm_fifo_kick_wait(1);
+        /* A flip held by the frame limiter (cellGcmSys.c) goes at its
+         * deadline, not up to 1 ms after it. */
+        {
+            const unsigned long long rem = cellGcm_flip_limit_remaining_ns();
+            if (rem > 0 && rem < 1500000ull) {
+                struct timespec ts = { 0, (long)rem };
+                nanosleep(&ts, nullptr);
+            }
+        }
+#else
         Sleep(4);
+#endif
         ULONGLONG now = GetTickCount64();
+        if (now - fps_t0 >= 5000) {
+            const unsigned f = cellGcm_flip_request_count();
+            const LONG shown = g_frames_presented;
+            const double fps = (double)(f - fps_f0) * 1000.0 / (double)(now - fps_t0);
+            fprintf(stderr, "[fps] %.1f (%u frames) presents=%ld flips=%u\n",
+                    fps, f, (long)(shown - presents0), f - fps_f0);
+            if (frame_log) fflush(frame_log);
+            presents0 = shown;
+#if defined(PS3RECOMP_RSX_VULKAN) && !(defined(_WIN32) && !defined(PS3_MINGW)) && !defined(__APPLE__)
+            { char cap[200]; snprintf(cap, sizeof cap, "%s | FPS: %.1f", title, fps);
+              rsx_vulkan_backend_set_caption(cap); }
+#endif
+            fps_t0 = now; fps_f0 = f;
+        }
 
         int fired = 0;
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
@@ -221,17 +336,20 @@ static DWORD WINAPI frame_clock(LPVOID)
              * after the drain races the guest's next-frame writes and shows a
              * mixed one. */
             if (rsx_ok && cellGcm_take_flip_pending()) {
-                present_guest_frame();
-                last_flip = cellGcm_flip_request_count();
+                present_new_flip();
             }
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
             if (rsx_ok) cellGcm_rsx_process_fifo();
-            next_tick += 16;             /* ~60 Hz */
+            tick_n++;
+            next_tick = tick_t0 + tick_n * 1000ull / 60ull;   /* 60 Hz */
             fired++;
         }
-        if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
+        if (fired >= 240) {                  /* fell too far behind -- resync */
+            tick_n = (now - tick_t0) * 60ull / 1000ull;
+            next_tick = tick_t0 + tick_n * 1000ull / 60ull;
+        }
 
         /* Drain at the outer cadence too, not only on the 16 ms tick: titles
          * fence every render pass on a label the drain writes, and one wave of
@@ -239,10 +357,15 @@ static DWORD WINAPI frame_clock(LPVOID)
          * The real RSX writes them in microseconds. */
         if (rsx_ok) {
             if (cellGcm_take_flip_pending()) {
-                present_guest_frame();
-                last_flip = cellGcm_flip_request_count();
+                present_new_flip();
             }
             cellGcm_rsx_process_fifo();
+            /* MotorStorm port: the flip was asked for just now, and the drain left the next
+             * frame alone for it (cellGcm_flip_before_commands). MSA_FLIP_FIRST=0: as before. */
+            if (cellGcm_take_flip_pending()) {
+                present_new_flip();
+                cellGcm_rsx_process_fifo();
+            }
 
             if (rsx_backend_pump() != 0) {
                 rsx_ok = 0;              /* window closed */
@@ -254,11 +377,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             /* Present on a guest flip. A present on a fixed clock can catch the
              * drain mid-frame and flash a partial one. Before the first flip
              * present freely, so the window is not blank during boot. */
-            unsigned fc = cellGcm_flip_request_count();
-            if (fc != last_flip) {
-                present_guest_frame();
-                last_flip = fc;
-            } else if (fc == 0) {
+            present_new_flip();
+            if (!last_flip) {
                 rsx_backend_present();
             }
         }
@@ -309,11 +429,30 @@ static LONG WINAPI vm_commit_veh(EXCEPTION_POINTERS* ep)
 }
 #endif
 
+#ifdef PPU_FIXED_VM
+extern "C" { extern uint32_t ppu_hle_inject_base; extern int vm_inline_ok, vm_inline_st_ok; }
+#endif
 static bool alloc_guest_vm(void)
 {
 #ifdef _WIN32
     AddVectoredExceptionHandler(1, vm_commit_veh);
+#ifdef PPU_FIXED_VM
+    /* As off Windows, below: both addresses are built into the title's code. Backed at once where the system has the memory to promise
+     * (a file read straight into a page that is only reserved fails, it does not get to the handler above). */
+    vm_base = (uint8_t*)VirtualAlloc((void*)PPU_FIXED_VM, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
+    if (vm_base != (uint8_t*)PPU_FIXED_VM) { fprintf(stderr, "[port] guest memory cannot be placed at %p\n", (void*)PPU_FIXED_VM); return false; }
+    if (!VirtualAlloc(vm_base, VM_SIZE, MEM_COMMIT, PAGE_READWRITE)) {
+        fprintf(stderr, "[port] not enough memory to back all of the console's address space, error %lu: page by page\n", GetLastError());
+        VirtualAlloc(vm_base, 0x10000000u, MEM_COMMIT, PAGE_READWRITE); VirtualAlloc(vm_base + 0xC0000000u, 0x10000000u, MEM_COMMIT, PAGE_READWRITE);
+    }
+    if (ppu_hle_inject_base != 0x20000000u) { fprintf(stderr, "[port] PPU_FIXED_VM expects the HLE page at 0x20000000\n"); return false; }
+    { unsigned char* const coh = (unsigned char*)PPU_COH_AT;
+      if (VirtualAlloc(coh, size_t(1) << (32 - 7 - 3), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void*)coh) {
+          fprintf(stderr, "[port] the reservation bitmap cannot be placed at %p\n", (void*)coh); return false; }
+      memset(coh, 0xFF, 0x10000u >> 10); memset(coh + (0xE0000000u >> 10), 0xFF, 0x20000000u >> 10); }
+#else
     vm_base = (uint8_t*)VirtualAlloc(NULL, VM_SIZE, MEM_RESERVE, PAGE_READWRITE);
+#endif
     ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
 #else
     /* No vectored exception handlers off Windows, so the arena is mapped up
@@ -333,8 +472,27 @@ static bool alloc_guest_vm(void)
      * from its own mmap chunk and returns a pointer 16 bytes past the page
      * start, so every commit failed with EINVAL and sys_memory_allocate
      * answered ENOMEM to every call. mmap's base is page-aligned and zeroed. */
+#ifdef PPU_FIXED_VM
+    /* The title's code has this address and the memory bounds built in (PPU_FIXED_VM in ppu_recomp.h). */
+    void* p = mmap((void*)PPU_FIXED_VM, VM_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p != MAP_FAILED && p != (void*)PPU_FIXED_VM) { munmap(p, VM_SIZE); p = MAP_FAILED; }
+    if (p == MAP_FAILED) fprintf(stderr, "[port] guest memory cannot be placed at %p\n", (void*)PPU_FIXED_VM);
+    if (ppu_hle_inject_base != 0x20000000u) { fprintf(stderr, "[port] PPU_FIXED_VM expects the HLE page at 0x20000000\n"); return false; }
+    if (!vm_inline_ok || !vm_inline_st_ok)
+        fprintf(stderr, "[port] this build's loads and stores are inline for good: the PPU_* access watches see only part of them\n");
+    /* Stores test the reservation bitmap and nothing else, so the ranges that need the out-of-line path are in it. */
+    /* It lies just below guest memory (PPU_COH_AT, ppu_recomp.h); spu_coherency.c writes it. */
+    const size_t coh_size = size_t(1) << (32 - 7 - 3);
+    unsigned char* const coh = (unsigned char*)PPU_COH_AT;
+    if (mmap(coh, coh_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) != (void*)coh) {
+        fprintf(stderr, "[port] the reservation bitmap cannot be placed at %p\n", (void*)coh); return false; }
+    memset(coh, 0xFF, 0x10000u >> 10);
+    memset(coh + (0xE0000000u >> 10), 0xFF, 0x20000000u >> 10);
+#else
     void* p = mmap(NULL, VM_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#endif
     vm_base = (p == MAP_FAILED) ? nullptr : (uint8_t*)p;
     ppu_vm_size = 0;              /* the whole space is backed; no OOB guard needed */
 #endif
@@ -400,12 +558,63 @@ static int run_guest(uint32_t entry, uint32_t stack_top)
 static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry, stack_top); }
 #endif
 
+extern "C" int spu_jobreplay(void);
+#if defined(__linux__)
+#include <link.h>
+/* The program's code on 2 MB pages. There are 175 MB of it, a frame runs through several of them once, and with 4 KB
+ * pages of a file the processor kept looking for where the next piece is. The pages are replaced by a copy of
+ * themselves while there is only this thread. MSA_BIG_TEXT=0: leave them. */
+static void code_on_large_pages()
+{
+    const char* e = getenv("MSA_BIG_TEXT");
+    if (e && *e == '0') return;
+    uintptr_t code[2] = { 0, 0 };
+    dl_iterate_phdr([](dl_phdr_info* i, size_t, void* to) {              /* the program itself comes first */
+        for (int k = 0; k < i->dlpi_phnum; k++)
+            if (i->dlpi_phdr[k].p_type == PT_LOAD && (i->dlpi_phdr[k].p_flags & PF_X)) {
+                static_cast<uintptr_t*>(to)[0] = i->dlpi_addr + i->dlpi_phdr[k].p_vaddr;
+                static_cast<uintptr_t*>(to)[1] = static_cast<uintptr_t*>(to)[0] + i->dlpi_phdr[k].p_filesz;
+            }
+        return 1; }, code);
+    const uintptr_t big = 2u << 20, lo = (code[0] + big - 1) & ~(big - 1), hi = code[1] & ~(big - 1);
+    if (hi <= lo) return;
+    const size_t n = hi - lo;
+    void* const raw = mmap(nullptr, n + big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (raw == MAP_FAILED) return;
+    const uintptr_t from = reinterpret_cast<uintptr_t>(raw), at = (from + big - 1) & ~(big - 1);
+    void* const copy = reinterpret_cast<void*>(at);
+    madvise(copy, n, MADV_HUGEPAGE);
+    memcpy(copy, reinterpret_cast<void*>(lo), n);
+    if (mprotect(copy, n, PROT_READ | PROT_EXEC) ||
+        mremap(copy, n, n, MREMAP_MAYMOVE | MREMAP_FIXED, reinterpret_cast<void*>(lo)) == MAP_FAILED) munmap(copy, n);
+    if (at > from) munmap(raw, at - from);
+    if (from + big > at) munmap(reinterpret_cast<void*>(at + n), from + big - at);
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#if defined(__linux__)
+    code_on_large_pages();
+#endif
+    if (spu_jobreplay()) return 0;       /* PS3_JOBREPLAY, spu_jobrec.c: does not return when asked for */
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
     }
+
+#if defined(__linux__)
+    /* Linux counterpart of the 1 ms timer resolution below: the default 50 us
+     * timer slack lengthened every guest usleep by ~50 us (a 40 us poll slept
+     * 93 us on average), and the game's frame loop polls the RSX and its own
+     * spinlocks with usleep tens of thousands of times a second. Threads
+     * created from here on inherit the slack. PS3_TIMERSLACK_NS overrides. */
+    {
+        const char* e = getenv("PS3_TIMERSLACK_NS");
+        const unsigned long ns = e ? strtoul(e, nullptr, 0) : 1ul;
+        if (ns) prctl(PR_SET_TIMERSLACK, ns, 0, 0, 0);
+    }
+#endif
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
@@ -413,8 +622,9 @@ int main(int argc, char** argv)
      * inflates every shorter wait the title makes and throttles the whole
      * thing. POSIX timers are already fine-grained. */
     timeBeginPeriod(1);
-    setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
 #endif
+    /* unbuffered: do not lose prints on a kill (the run script stops the port with timeout) */
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     printf("=== ps3recomp game runner ===\n");
 
@@ -459,6 +669,9 @@ int main(int argc, char** argv)
     {
         if (const char* h = getenv("PS3_HDD0_ROOT"); h && *h) cellfs_add_path_mapping("/dev_hdd0/", h);
         if (const char* h = getenv("PS3_HDD1_ROOT"); h && *h) cellfs_add_path_mapping("/dev_hdd1/", h);
+        /* The same for the one swapped file (ppu_fs.cpp, PS3_FILE_SWAP): its size is asked here. */
+        if (const char* w = getenv("PS3_FILE_SWAP"))
+            if (const char* eq = strchr(w, '='); eq && eq[1]) cellfs_add_path_mapping(std::string(w, eq).c_str(), eq + 1);
     }
 
     ppu_recomp_register();   /* lifted function table -> address map */
@@ -467,6 +680,7 @@ int main(int argc, char** argv)
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
+    port_register_race_clock();
     port_register_game_fixes();  /* MotorStorm port: HLE overrides (after the generated table) */
 
     /* MotorStorm port: modules the process loader has already brought in for the
@@ -489,6 +703,8 @@ int main(int argc, char** argv)
      * until the title registers its vblank and flip handlers during init. */
     g_ps3_guest_caller = harness_guest_caller;
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+    { extern void port_cores_start(); port_cores_start(); }   /* cores.cpp */
+    { extern void port_peek_start(); port_peek_start(); }     /* peek.cpp */
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);
@@ -503,6 +719,7 @@ int main(int argc, char** argv)
     { extern void ps3_sampler_start(void); ps3_sampler_start(); }
     /* PS3_HANG_DUMP=<s>: periodic guest-thread dump (port/diag.cpp). */
     port_hang_watchdog_start();
+    port_profiler_start();   /* PS3_PROF=<ms>: in-process sampling profiler (Linux) */
 
     int rc = run_guest(entry, STACK_TOP);
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);

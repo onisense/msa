@@ -1,0 +1,18 @@
+[
+ {
+  "name": "mp3dec",
+  "dump": "ls_1D300.bin",
+  "lo": "0x1A910",
+  "hi": "0x256C0",
+  "entries": [
+   "0x1A910",
+   "0x1ACD0",
+   "0x21D20"
+  ],
+  "note": "Multistream MP3 task (msngSPURS_MP3, task image 5): decoder streamed into its data area from a heap buffer; it is the code of dev_flash/sys/external/flashMP3.pic from 0x110 on",
+  "tag": "lsovl_mp3dec_1AD00",
+  "firmware": "sys/external/flashMP3.pic",
+  "offset": "0x110",
+  "sha256": "a3a96f4f1bba5160c34f23e27b6c87fabc375d1bd739ff674cdc224610efb0cb"
+ }
+]
