@@ -61,8 +61,8 @@ def person(name, role, color, lines):
     return svg(600, 176 + len(lines) * 42 + 60, b, f"{name}: {role}. " + ". ".join(lines))
 
 
-PEOPLE = {"onisense": ("onisense", "author of the port", MINT, ["Created the port, up to a first menu", "Took it from 30 to 60 fps in races", "Vulkan, Windows and Linux", "The launcher and its design"]),
-          "killeboi": ("Killeboi", "made it playable", PINK, ["Took it from a broken menu to races", "Menus at 60 fps", "Races at 30 fps, with a proper picture", "Fixes for videos, fonts and files"])}
+PEOPLE = {"author": ("onisense", "author of the port", MINT, ["Created the port, up to a first menu", "Took it from 30 to 60 fps in races", "Vulkan, Windows and Linux", "The launcher and its design"]),
+          "playable": ("Killeboi", "made it playable", PINK, ["Took it from a broken menu to races", "Menus at 60 fps", "Races at 30 fps, with a proper picture", "Fixes for videos, fonts and files"])}
 
 
 def table():

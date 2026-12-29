@@ -139,8 +139,8 @@ A current clang (23 or later) also uses the profile `port/port.profdata` that co
 ## Credits
 
 <p align="center">
-<a href="https://github.com/onisense"><img src="docs/credits-onisense.svg" alt="onisense, author of the port: created it, up to a first menu, took it from 30 to 60 fps in races, Vulkan, Windows and Linux, the launcher and its design" width="49%"></a>
-<a href="https://github.com/Killeboi"><img src="docs/credits-killeboi.svg" alt="Killeboi made it playable: from a broken menu to races, menus at 60 fps, races at 30 fps with a proper picture, fixes for videos, fonts and files" width="49%"></a>
+<a href="https://github.com/onisense"><img src="docs/credits-author.svg" alt="onisense, author of the port: created it, up to a first menu, took it from 30 to 60 fps in races, Vulkan, Windows and Linux, the launcher and its design" width="49%"></a>
+<a href="https://github.com/Killeboi"><img src="docs/credits-playable.svg" alt="Killeboi made it playable: from a broken menu to races, menus at 60 fps, races at 30 fps with a proper picture, fixes for videos, fonts and files" width="49%"></a>
 </p>
 
 [onisense](https://github.com/onisense) created the port and got it as far as a broken menu. [Killeboi](https://github.com/Killeboi) then made it playable: menus at 60 fps
