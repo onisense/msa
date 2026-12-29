@@ -64,6 +64,7 @@ In-between frames are extra pictures made from the last finished one, moved on b
 - **Resolution up to 4K**, wide screens 21:9 and 32:9, anti-aliasing with SMAA or FSR 3.1, a greater draw distance, switches for motion blur and ambient occlusion
 - **Profile**: your nickname, its colour and a picture of your own in the game
 - **DLC and saves**: installs packs you own, keeps copies of your saves
+- **Split screen**: in the Autodrome choose Quick Race, press Start on the second gamepad, then start the race
 - 14 languages of the game itself
 
 <p align="center">
@@ -116,7 +117,7 @@ Then the button says **Play**. On a track you have not driven yet the first seco
 - Online: the menus and the sign-in are there, but **online races have never been tested**
 - Wheels: tested with a made-up wheel only, never with a real one. Start with a low force
 - FSR 3.1 runs at full resolution, as anti-aliasing; there are no upscaling modes
-- Split screen does not work yet: the second player cannot join
+- Split screen: tested with made-up gamepads only. FSR 3.1 rests there (SMAA instead) and there are no in-between frames; it is slower than a race alone
 - AMD and Intel graphics have hardly been tested
 - 3D television mode and the PlayStation Eye camera are not supported
 

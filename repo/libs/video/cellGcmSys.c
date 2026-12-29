@@ -1532,9 +1532,12 @@ static void nv3089_blit(void)
                       }
                   }
               }
-          } else if (!src_local && dst_local && out_w > 640 && out_h > 360) {
+          } else if (!src_local && dst_local && out_w > 320 && out_h > 180) {
               /* Not only the whole display: with the title's screen size below 100 % both the
-               * scene and its picture are smaller (1240x1048 of 1280x1080 at 97 %). */
+               * scene and its picture are smaller (1240x1048 of 1280x1080 at 97 %), and with a
+               * split screen each player's part comes in a transfer of its own (two players:
+               * 620x1048 onto 620x699). Those left to the copy below came out black: nothing
+               * is written to the main memory they are read from once the alias is shown. */
               const u32 sbyte = src + sy0 * in_pitch + sx0 * 4u;
               for (int i = 0; i < n_alias; i++) {
                   const u64 end = (u64)alias[i].main_ea + (u64)alias[i].pitch * alias[i].h;
@@ -1542,14 +1545,16 @@ static void nv3089_blit(void)
                   const u32 d = sbyte - alias[i].main_ea;
                   const u32 sw = (u32)(((u64)out_w * s_nv3089.ds_dx) >> 20);
                   const u32 sh = (u32)(((u64)out_h * s_nv3089.dt_dy) >> 20);
-                  if (sw <= alias[i].w / 2u || sh <= alias[i].h / 2u) break;
+                  if (sw <= alias[i].w / 4u || sh <= alias[i].h / 4u) break;      /* a quarter of the screen, at any screen size */
                   if (rsx_draw_engine_blit_scene(RSX_LOCATION_LOCAL, alias[i].rt_off,
                                                    (d % in_pitch) / 4u, d / in_pitch, sw, sh,
                                                    RSX_LOCATION_LOCAL, s_gcm2d.dst_offset, dst_pitch,
                                                    out_x, out_y, out_w, out_h)) {
-                      if (!alias[i].shown)
+                      static u32 said_w, said_h;        /* each new shape once: the whole, a player's part */
+                      if (!alias[i].shown || said_w != out_w || said_h != out_h)
                           printf("[NV3089] composite: engine surface 0x%08X %ux%u -> display 0x%08X %ux%u on the GPU%c",
                                  alias[i].rt_off, sw, sh, dst, out_w, out_h, 10);
+                      said_w = out_w; said_h = out_h;
                       alias[i].shown = 1;
 #if (defined(__linux__) || defined(PS3_MINGW))
                       atomic_store(&s_gpu_scene_ea, alias[i].main_ea);

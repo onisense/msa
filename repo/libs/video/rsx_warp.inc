@@ -212,6 +212,9 @@ static int wp_see(u32 op, void* p, u64 at, u32 size)
     run(op, p);
     if (scene && W.frames) {
         const rec_blit* r = p;
+        /* A split screen: one camera cannot move the other players' parts. Such a frame is shown as it is, without pictures in between. The views
+         * share one viewport, so it is the transfer that tells: it carries a part of the scene. */
+        if (W.w.split || r->s[2] * 5.0f < W.w.viewport[2] * 3.0f || r->s[3] * 5.0f < W.w.viewport[3] * 3.0f) { W.disp = r->dst; W.bad = 1; return 0; }
         for (u32 i = 0; i < 4u; i++) { W.w.src[i] = (float)r->s[i]; W.w.dst[i] = (float)r->d[i]; }
         W.disp = r->dst; W.bad = 0;
         W.hud = A.real->warp_scene(A.real->user, s_map[r->dst], s_map[W.depth], &W.w, W.layer);

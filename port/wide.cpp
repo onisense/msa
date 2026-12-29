@@ -32,8 +32,9 @@ extern "C" void __wrap__Z13func_006628E0P11ppu_context(ppu_context* ctx)
         const int race = msa_race_on() > 0;
         if (last.exchange(race) != race) { rsx_vk_wide_scene(race); fprintf(stderr, "[wide] %s\n", race ? "a race: the scene fills the width" : "no race: all in the middle"); }
         const double fov = ctx->fpr[1], shape = ctx->fpr[2] / (16.0 / 9.0);
-        const bool whole = std::fabs(shape - 1.0) < 0.03, half = std::fabs(shape / std::sqrt(2.0) - 1.0) < 0.01;      /* two players: 1/sqrt 2 of the width, half the height */
-        if (race && fov > 0.01 && fov < 3.0 && (whole || half)) ctx->fpr[2] = (double)(float)(ctx->fpr[2] * wide);
+        const bool whole = std::fabs(shape - 1.0) < 0.03, half = std::fabs(shape / std::sqrt(2.0) - 1.0) < 0.01,      /* two players: 1/sqrt 2 of the width, half the height */
+                   beside = std::fabs(shape / 0.5 - 1.0) < 0.03;            /* two players side by side: half the width, the whole height (0.499) */
+        if (race && fov > 0.01 && fov < 3.0 && (whole || half || beside)) ctx->fpr[2] = (double)(float)(ctx->fpr[2] * wide);
     }
     __real__Z13func_006628E0P11ppu_context(ctx);
 }

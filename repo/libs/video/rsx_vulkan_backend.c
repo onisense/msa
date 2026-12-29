@@ -3488,6 +3488,7 @@ static void vk_eng_color_target_write(void* user, u32 surface, u32 x, u32 y,
 static VkImage vk_edges(vk_eng_obj* o);
 static VkImage vk_smaa(vk_eng_obj* o);
 static VkImage vk_fsr(vk_eng_obj* o, u32 w, u32 h, u32 uw, u32 uh);
+static void fs_rest(void);
 static void vk_eng_color_target_blit(void* user, u32 src, u32 sx, u32 sy, u32 sw, u32 sh,
                                      u32 dst, u32 dx, u32 dy, u32 dw, u32 dh, int linear)
 {
@@ -3502,7 +3503,9 @@ static void vk_eng_color_target_blit(void* user, u32 src, u32 sx, u32 sy, u32 sw
     if (linear & RSX_BE_BLIT_EDGES) {
         const int aa = batched ? aa_mode() : AA_EDGES;
         VkImage v = VK_NULL_HANDLE;
-        if (aa == AA_FSR && !side) {
+        const int part = sw * 5u < S->w * 3u || sh * 5u < S->h * 3u;       /* one player's part of a split screen; a small screen size is still more */
+        if (aa == AA_FSR && part) fs_rest();
+        if (aa == AA_FSR && !side && !part) {
             /* The scene stands in the middle of its picture, a dark rim around it: FSR gets all of it, so that texels keep their places. */
             const u32 w = RX(S->one, S->w), h = RY(S->one, S->h);
             const double kx = (double)(RX(D->one, dx + dw) - RX(D->one, dx)) / (double)(RX(S->one, sx + sw) - RX(S->one, sx)),

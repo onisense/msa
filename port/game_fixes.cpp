@@ -264,25 +264,6 @@ static void hle_cellAdecOpenEx(ppu_context* ctx)
                                          (void*)(uintptr_t)(uint32_t)ctx->gpr[6]);
 }
 
-/* cellUserInfoGetStat(id, stat): ps3recomp accepted only id 1, but the title asks for
- * CELL_SYSUTIL_USERID_CURRENT (0) -- as RPCS3's baseline shows ("cellUserInfoGetStat(id=0")
- * -- got NOUSER, hashed an empty user and looked for its liveries in Liveries/00000000/
- * (RPCS3: Liveries/44c43595/). Answer for the current user like RPCS3 does.
- * CellUserInfoUserStat = { u32 id; char name[64]; }. */
-static void hle_cellUserInfoGetStat(ppu_context* ctx)
-{
-    const uint32_t id = (uint32_t)ctx->gpr[3], stat = (uint32_t)ctx->gpr[4];
-    if (!stat) { ctx->gpr[3] = 0x8002B203u; return; }   /* CELL_USERINFO_ERROR_PARAM */
-    if (id != 0 && id != 1) { ctx->gpr[3] = 0x8002B204u; return; }   /* CELL_USERINFO_ERROR_NOUSER */
-    vm_write32(stat, 1);
-    char* name = (char*)(vm_base + stat + 4);
-    memset(name, 0, 64);
-    const char* nick = np_psnr_identity();   /* PS3_NP_ONLINE_ID; the title shows this name offline */
-    strncpy(name, nick ? nick : "User", 63);
-    fprintf(stderr, "[port] cellUserInfoGetStat(id=%u) -> user 1 '%s'\n", id, name);
-    ctx->gpr[3] = 0;
-}
-
 /* sys_mempool_* (sysPrxForUser): missing in ps3recomp; RPCS3 implements them in HLE
  * (Emu/Cell/Modules/sys_mempool.cpp). Same semantics: a pool is a vector of free block EAs
  * carved from the guest chunk, LIFO allocation, ids from 1. Host mutex/condvar instead of
@@ -1173,7 +1154,6 @@ extern "C" void port_register_game_fixes(void)
     }
     if (!getenv("PS3_NETCTL_ERROR"))
         ps3_hle_register_ctx(0x8B3EBA69u, "cellNetCtlGetState", hle_cellNetCtlGetState);
-    ps3_hle_register_ctx(nid_of("cellUserInfoGetStat"), "cellUserInfoGetStat", hle_cellUserInfoGetStat);
     ps3_hle_register_ctx(0x59B1EDE1u, "cellGameGetHomeDataExportPath", hle_cellGameGetHomeDataExportPath);
     ps3_hle_register_ctx(0x8B5551A4u, "cellAdecOpenEx", hle_cellAdecOpenEx);
     msa_osk_register();                                    /* osk.cpp */
@@ -1213,7 +1193,7 @@ extern "C" void __wrap__Z13func_007E89ECP11ppu_context(ppu_context* ctx)
         const uint32_t output = vm_read32(job + 0x10);
         const uint32_t scene = cellGcm_gpu_scene_ea();
         if (scene && input == scene && output == scene && vm_read32(job + 8) == obj + 0x2c &&
-            vm_read16(job + 0x1c) > 640 && vm_read16(job + 0x1c) <= 1280 && vm_read16(job + 0x20) == 5120) {
+            vm_read16(job + 0x1c) > 320 && vm_read16(job + 0x1c) <= 1280 && vm_read16(job + 0x20) == 5120) {
             static const bool logged = (fprintf(stderr, "[mlaa] GPU scene, skipping redundant SPU filter\n"), true);
             (void)logged;
             vm_write32(obj + 0x2c, 1);

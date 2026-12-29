@@ -297,6 +297,13 @@ typedef struct {                /* cbFSR3UPSCALER_t */
     float to_view[4], jitter[2], jitter_was[2], motion_scale[2], down[2], cancel[2], tan_half, phases;
     float dt, pre_exposure, metres, frame, velocity, reactive, change, added, disoccluded, pad[3];
 } fs_constants;
+/* A split screen: every part has a camera of its own, and the parts come one after another. No FSR, no jitter in what is drawn next. */
+static void fs_rest(void)
+{
+    static int said;
+    if (!said) { said = 1; VK_LOG("FSR 3.1: rests, the screen is split; SMAA instead\n"); }
+    FS.have = 0; FS.moving = 0; FS.jx = FS.jy = 0; FS.reset = 1;
+}
 /* The scene (a w x h part of `o` from its corner on) as uw x uh texels; 0: the caller goes another way. */
 static VkImage vk_fsr(vk_eng_obj* o, u32 w, u32 h, u32 uw, u32 uh)
 {
