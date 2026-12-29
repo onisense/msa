@@ -169,6 +169,7 @@ typedef struct vk_image {
     VkDeviceMemory mem;
     VkImageView    view;
     VkImageView    dview;          /* depth targets: the depth alone, to be read in a shader */
+    VkImageView    sview;          /* and the stencil alone: the numbers of the objects */
 } vk_image;
 
 #define VK_SAMPLER_CACHE 32
@@ -267,6 +268,7 @@ typedef struct vk_state {
     int              eng_active;      /* the register-file engine drives us */
     int              bc_ok;           /* textureCompressionBC enabled       */
     int              depth_bounds_ok; /* depthBounds enabled                */
+    int              ext_formats_ok;  /* shaderStorageImageExtendedFormats  */
     int              count_ok;        /* occlusionQueryPrecise enabled      */
     int              indep_blend_ok;  /* independentBlend: per-target MRT state */
     float            max_sampler_anisotropy;
@@ -693,6 +695,11 @@ static int vk_create_image(vk_image* im, VkFormat fmt, u32 w, u32 h,
 static void vk_present_wait_gpu(void);
 static int vw_want(void);            /* rsx_vk_warp.inc */
 static int vw_running(void);
+static int vw_numbers(void);
+enum { AA_OFF, AA_EDGES, AA_SMAA, AA_FSR };
+static int aa_mode(void);            /* rsx_vk_aa.inc */
+static void aa_batch_done(u32 lane);
+static int aa_jitter(u32 depth, const rsx_be_render_state* rs, float* x, float* y);
 static void vw_shutdown(void);
 static int vw_tagged(const rsx_be_render_state* rs, u32 rt_count);
 
@@ -792,6 +799,7 @@ static void vk_destroy_image_idle(vk_image* im)
 {
     if (im->view) pvkDestroyImageView(s_vk.device, im->view, NULL);
     if (im->dview) pvkDestroyImageView(s_vk.device, im->dview, NULL);
+    if (im->sview) pvkDestroyImageView(s_vk.device, im->sview, NULL);
     if (im->img)  pvkDestroyImage(s_vk.device, im->img, NULL);
     if (im->mem)  pvkFreeMemory(s_vk.device, im->mem, NULL);
     memset(im, 0, sizeof *im);
@@ -2185,24 +2193,45 @@ static void vk_window_drop(const char* why)
  * are tables, not pictures -- 128x1 with the light of a particle in every texel, 8x8, 16x16 -- and
  * a program that reads texel n finds another one in a stretched table. */
 static u32 s_res_num = 1, s_res_den = 1;
-static int vk_res_on(void) { return s_res_num != s_res_den; }
+/* A screen wider than 16:9 (PS3RECOMP_ASPECT=21:9, 32:9, 3440x1440...). The game goes on believing in 1280x720. While a race runs its
+ * camera sees more on both sides (port/wide.cpp), and what the scene is drawn into is s_wide_num/s_wide_den times wider here: a guest
+ * pixel of the scene is that much wider than tall. The display buffer is as wide, but everything drawn onto it -- the HUD, menus,
+ * films -- keeps its shape and stands in the middle 16:9 of it. Only the scene's own copy covers all of it, while a race runs. */
+static u32 s_wide_num = 1, s_wide_den = 1;
+static int s_wide_scene;                         /* a race runs: from the game's thread */
+static int vk_wide_on(void) { return s_wide_num != s_wide_den; }
+static int vk_res_on(void) { return s_res_num != s_res_den || vk_wide_on(); }
+static u32 RW(u32 v) { return (u32)(((u64)v * s_wide_num + s_wide_den / 2u) / s_wide_den); }
 static u32 RS(u32 v) { return (u32)(((u64)v * s_res_num + s_res_den / 2u) / s_res_den); }
 static u32 s_res_min = 256;
 /* MotorStorm draws its scene 1240x1048 (in 1280x1080, and halves and quarters of it) and squeezes the rows into 720 for the picture.
  * Scaled like the rest, 1080p meant 1572 rows for 1048 on the screen: a third of all pixels, some 10 W of the video card, which on a
  * laptop come out of the processor's clock. Such a target gets two thirds of the scale in height, so one row of it is one row of the
  * picture. PS3RECOMP_RES_TALL=1: all the rows, as before (a little smoother on nearly level edges). */
-enum { VK_SCALED, VK_ONE, VK_TALL };             /* vk_eng_obj.one; depth takes the kind of the colour it is bound with */
+enum { VK_SCALED, VK_ONE, VK_TALL, VK_WIDE, VK_CANVAS };   /* the last two only on a wide screen: the scene's targets; the display buffer.
+                                                  * vk_eng_obj.one; depth takes the kind of the colour it is bound with */
 static int s_res_tall;                           /* targets of that shape are VK_TALL */
 static int vk_res_kind(u32 w, u32 h)
 {
     if (w <= s_res_min && h <= s_res_min) return VK_ONE;
+    if (vk_wide_on()) return w * 27u == h * 32u ? VK_WIDE : w == 1280u && h == 720u ? VK_CANVAS : VK_SCALED;
     return s_res_tall && w * 27u == h * 32u ? VK_TALL : VK_SCALED;
 }
-static u32 RX(int one, u32 v) { return one == VK_ONE ? v : RS(v); }
+static int vk_res_short(int one) { return s_res_tall && (one == VK_TALL || one == VK_WIDE); }     /* two thirds of the rows */
+/* A width, and a column of anything but the display buffer. */
+static u32 RX(int one, u32 v) { return one == VK_ONE ? v : one >= VK_WIDE ? RW(RS(v)) : RS(v); }
+/* Where the middle of the display buffer begins; a column there. */
+static u32 vk_wide_edge(void) { return vk_wide_on() ? (RW(RS(1280u)) - RS(1280u)) / 2u : 0u; }
+static u32 PX(int one, u32 v) { return one == VK_CANVAS ? vk_wide_edge() + RS(v) : RX(one, v); }
+/* The same for a range: what goes from side to side of the display buffer covers all of it. */
+static void vk_span(const int one, u32 full, u32 x, u32 w, u32* at, u32* n)
+{
+    if (one == VK_CANVAS && !x && w >= full) { *at = 0; *n = RX(one, full); return; }
+    *at = PX(one, x); *n = PX(one, x + w) - *at;
+}
 static u32 RY(int one, u32 v)
 {
-    if (one != VK_TALL) return RX(one, v);
+    if (!vk_res_short(one)) return one == VK_ONE ? v : RS(v);
     return (u32)(((u64)v * 2u * s_res_num + 3u * s_res_den / 2u) / (3u * s_res_den));
 }
 static float vk_res_f(void) { return (float)s_res_num / (float)s_res_den; }
@@ -2216,6 +2245,28 @@ static VkImageBlit vk_res_blit(VkImageAspectFlags aspect, u32 sx, u32 sy, u32 sw
         .dstOffsets = { { (int32_t)dx, (int32_t)dy, 0 }, { (int32_t)(dx + dw), (int32_t)(dy + dh), 1 } },
     };
 }
+/* "21:9", "3440x1440", "2.37"; "auto": the shape of the desktop. Between 16:9 and 4:1, else nothing changes. */
+static void vk_wide_init(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    const char* e = getenv("PS3RECOMP_ASPECT");
+    if (!e || !*e) return;
+    double w = 0, h = 0;
+    if (!strcmp(e, "auto")) {
+        SDL_DisplayMode dm;
+        if (vk_env_on("PS3RECOMP_VK_WINDOW") && !SDL_InitSubSystem(SDL_INIT_VIDEO) && !SDL_GetDesktopDisplayMode(0, &dm)) { w = dm.w; h = dm.h; }
+        else { w = 16; h = 9; }
+    } else if (sscanf(e, "%lf%*[:x]%lf", &w, &h) != 2) { w = atof(e); h = 1; }
+    if (w == 21 && h == 9) { w = 43; h = 18; }      /* what is sold as 21:9 */
+    const double r = h > 0 ? w / h * 9.0 / 16.0 : 0;
+    if (r < 1.02 || r > 2.26) { if (strcmp(e, "auto") && strcmp(e, "16:9")) VK_LOG("PS3RECOMP_ASPECT=%s: 16:9\n", e); return; }
+    s_wide_num = (u32)(r * 720.0 + 0.5); s_wide_den = 720;
+    VK_LOG("wide screen: %.3f to 1, %.3f of the usual width\n", w / h, r);
+}
+double rsx_vk_wide(void) { vk_wide_init(); return (double)s_wide_num / (double)s_wide_den; }
+void rsx_vk_wide_scene(int on) { __atomic_store_n(&s_wide_scene, on, __ATOMIC_RELAXED); }
 static void vk_res_init(void)
 {
     const char* e = getenv("PS3RECOMP_RES_HEIGHT");
@@ -2223,6 +2274,7 @@ static void vk_res_init(void)
     const char* m = getenv("PS3RECOMP_RES_MIN");
     if (m && *m) s_res_min = (u32)strtoul(m, NULL, 10);
     s_res_num = s_res_den = 1;
+    vk_wide_init();
     if (h == 720 || h <= 0) return;
     if (h < 720 || h > 4320) { VK_LOG("PS3RECOMP_RES_HEIGHT=%s ignored (720..4320)\n", e); return; }
     s_res_num = (u32)h; s_res_den = 720;
@@ -2249,7 +2301,7 @@ static void vk_window_open(const char* title)
     int ww = (int)s_vk.width, wh = (int)s_vk.height;
     SDL_DisplayMode dm;
     if (vk_res_on() && (SDL_GetDesktopDisplayMode(0, &dm) || ww > dm.w || wh > dm.h)) {
-        ww = (int)(s_vk.width * s_res_den / s_res_num); wh = (int)(s_vk.height * s_res_den / s_res_num);
+        ww = (int)((u64)s_vk.width * s_res_den / s_res_num); wh = (int)(s_vk.height * s_res_den / s_res_num);
     }
     s_vk.window = SDL_CreateWindow(title && title[0] ? title : "ps3recomp",
                                    SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -2369,6 +2421,7 @@ static void vk_osk_draw(VkCommandBuffer cb, VkImage img, int x0, int y0, int x1,
 {
 #if (defined(__linux__) || defined(PS3_MINGW))
     VkBufferImageCopy osk[2 * OSK_R_MAX + 1];
+    if (vk_wide_on()) { const int m = (int)((u64)(x1 - x0) * vk_wide_edge() / s_vk.width); x0 += m; x1 -= m; }     /* over the menus, in the middle */
     VkBuffer buf = VK_NULL_HANDLE;
     const u32 n = vk_osk_regions(x0, y0, x1, y1, osk, &buf);
     if (!n) return;
@@ -2498,10 +2551,11 @@ static int vk_create_swapchain(void)
     VK_CHECK(pvkGetPhysicalDeviceSurfaceFormatsKHR(s_vk.phys, s_vk.surface, &nf, NULL),
              "vkGetPhysicalDeviceSurfaceFormatsKHR");
     if (nf == 0) { VK_LOG("surface reports no formats\n"); return -1; }
-    if (nf > 64) nf = 64;
-    VkSurfaceFormatKHR fmts[64];
-    VK_CHECK(pvkGetPhysicalDeviceSurfaceFormatsKHR(s_vk.phys, s_vk.surface, &nf, fmts),
-             "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    if (nf > 256) nf = 256;
+    VkSurfaceFormatKHR fmts[256];
+    const VkResult got = pvkGetPhysicalDeviceSurfaceFormatsKHR(s_vk.phys, s_vk.surface, &nf, fmts);
+    if (got != VK_INCOMPLETE) VK_CHECK(got, "vkGetPhysicalDeviceSurfaceFormatsKHR");     /* incomplete: more of them than room, no error */
+    if (nf == 0) { VK_LOG("surface reports no formats\n"); return -1; }
     /* UNORM, not SRGB: the offscreen target holds the guest's values as-is. */
     VkSurfaceFormatKHR fmt = fmts[0];
     if (nf == 1 && fmts[0].format == VK_FORMAT_UNDEFINED) {
@@ -3211,8 +3265,8 @@ static void vk_eng_target_upload(vk_eng_obj* o, u32 x, u32 y, u32 w, u32 h,
     if (batched ? (!s_eb_pending && vk_begin()) : vk_begin()) return;
     vk_rp_close();
     vk_cmd_after_everything(s_vk.cmd);
-    const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, w, h, RS(x), RY(o->one, y),
-                                      RS(x + w) - RS(x), RY(o->one, y + h) - RY(o->one, y));
+    const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, w, h, PX(o->one, x), RY(o->one, y),
+                                      PX(o->one, x + w) - PX(o->one, x), RY(o->one, y + h) - RY(o->one, y));
     pvkCmdBlitImage(s_vk.cmd, t->img, VK_IMAGE_LAYOUT_GENERAL, o->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, filter);
     vk_cmd_after_everything(s_vk.cmd);
     if (batched) vk_eb_recorded();
@@ -3236,7 +3290,7 @@ static u32 vk_eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 
         rt_ok = (fp.optimalTilingFeatures & need) == need;
     }
     const int one = vk_res_kind(w, h);
-    if (!rt_ok || !w || !h || RS(w) > vk_max_dim() || RS(h) > vk_max_dim()) {
+    if (!rt_ok || !w || !h || RW(RS(w)) > vk_max_dim() || RS(h) > vk_max_dim()) {
         static u32 said;
         if (said++ < 8)
             VK_LOG("engine: colour target format %d %ux%u not supported yet\n", (int)fmt, w, h);
@@ -3274,7 +3328,7 @@ static u32 vk_eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 
 static u32 vk_eng_depth_target_create(void* user, u32 w, u32 h)
 {
     (void)user;
-    if (!w || !h || RS(w) > vk_max_dim() || RS(h) > vk_max_dim()) return 0;
+    if (!w || !h || RW(RS(w)) > vk_max_dim() || RS(h) > vk_max_dim()) return 0;
     const int one = vk_res_kind(w, h);
     const u32 hd = vk_eng_alloc();
     if (!hd) return 0;
@@ -3298,6 +3352,9 @@ static u32 vk_eng_depth_target_create(void* user, u32 w, u32 h)
                                       .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = s_vk.depth_format,
                                       .subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 } };
         if (pvkCreateImageView(s_vk.device, &vci, NULL, &o->im.dview) != VK_SUCCESS) o->im.dview = VK_NULL_HANDLE;
+        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+        if ((s_vk.depth_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && aa_mode() == AA_FSR &&
+            pvkCreateImageView(s_vk.device, &vci, NULL, &o->im.sview) != VK_SUCCESS) o->im.sview = VK_NULL_HANDLE;
     }
     o->kind = VK_ENG_DEPTH; o->fmt = s_vk.depth_format; o->w = w; o->h = h; o->one = (u8)one; o->rows = RY(one, h); o->cols = RX(one, w);
     /* Far plane, for the reason the display depth starts there. */
@@ -3371,11 +3428,23 @@ static void vk_eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
 /* The named surface becomes the frame: blit it onto the display image, then
  * the existing present does the readback, the PPM dump and the window. */
 static void vk_lanes_poll(void);
+static u32 s_wide_filled;                        /* the display buffer whose sides show the scene of this frame */
+static void vk_eng_clear_rect(u32 obj, int depth, VkImageAspectFlags aspect, VkClearValue value, u32 x, u32 y, u32 w, u32 h);
+static int s_clear_sides;
+/* A frame with no race in it: black on both sides of the middle. */
+static void vk_wide_sides(u32 surface)
+{
+    vk_eng_obj* o = vk_wide_on() ? vk_eng_get(surface, VK_ENG_COLOR) : NULL;
+    if (!o || o->one != VK_CANVAS || s_wide_filled == surface) return;
+    const VkClearValue v = { .color = { .float32 = { 0, 0, 0, 1 } } };
+    s_clear_sides = 1; vk_eng_clear_rect(surface, 0, VK_IMAGE_ASPECT_COLOR_BIT, v, 0, 0, o->w, o->h); s_clear_sides = 0;
+}
 static void vk_eng_present(void* user, u32 surface)
 {
     vk_gt_picture();
     (void)user;
     if (!s_vk.device) return;
+    vk_wide_sides(surface); s_wide_filled = 0;
     vk_eng_next();                      /* the present records on its own buffer */
     vk_lanes_poll();
     vk_eng_obj* o = vk_eng_get(surface, VK_ENG_COLOR);
@@ -3417,6 +3486,8 @@ static void vk_eng_color_target_write(void* user, u32 surface, u32 x, u32 y,
 
 /* MotorStorm port: one colour target scaled onto another, in command order. */
 static VkImage vk_edges(vk_eng_obj* o);
+static VkImage vk_smaa(vk_eng_obj* o);
+static VkImage vk_fsr(vk_eng_obj* o, u32 w, u32 h, u32 uw, u32 uh);
 static void vk_eng_color_target_blit(void* user, u32 src, u32 sx, u32 sy, u32 sw, u32 sh,
                                      u32 dst, u32 dx, u32 dy, u32 dw, u32 dh, int linear)
 {
@@ -3426,16 +3497,37 @@ static void vk_eng_color_target_blit(void* user, u32 src, u32 sx, u32 sy, u32 sw
     if (!S || !D || S == D || !sw || !sh || !dw || !dh) return;
     if (sx + sw > S->w || sy + sh > S->h || dx + dw > D->w || dy + dh > D->h) return;
     const int batched = vk_eb_active();
-    const VkImage from = (linear & RSX_BE_BLIT_EDGES) ? vk_edges(S) : S->im.img;
+    const int side = D->one == VK_CANVAS && !((linear & RSX_BE_BLIT_EDGES) && __atomic_load_n(&s_wide_scene, __ATOMIC_RELAXED));
+    VkImage from = S->im.img; double gx = 1, gy = 1; int fsr = 0;      /* fsr: `from` is this much larger than the scene, as large as its place */
+    if (linear & RSX_BE_BLIT_EDGES) {
+        const int aa = batched ? aa_mode() : AA_EDGES;
+        VkImage v = VK_NULL_HANDLE;
+        if (aa == AA_FSR && !side) {
+            /* The scene stands in the middle of its picture, a dark rim around it: FSR gets all of it, so that texels keep their places. */
+            const u32 w = RX(S->one, S->w), h = RY(S->one, S->h);
+            const double kx = (double)(RX(D->one, dx + dw) - RX(D->one, dx)) / (double)(RX(S->one, sx + sw) - RX(S->one, sx)),
+                         ky = (double)(RY(D->one, dy + dh) - RY(D->one, dy)) / (double)(RY(S->one, sy + sh) - RY(S->one, sy));
+            u32 uw = (u32)((double)w * kx + 0.5), uh = (u32)((double)h * ky + 0.5);
+            const int less = uw < w || uh < h;       /* 720 lines: the game's scene has 1080. FSR never makes it smaller, the blit below does. */
+            if (less) { uw = w; uh = h; }
+            if ((v = vk_fsr(S, w, h, uw, uh)) && !less) { fsr = 1; gx = (double)uw / (double)w; gy = (double)uh / (double)h; }
+        }
+        if (!v && aa >= AA_SMAA) v = vk_smaa(S);
+        if (v) from = v; else if (aa != AA_OFF) from = vk_edges(S);
+    }
     if (batched ? (!s_eb_pending && vk_begin()) : vk_begin()) return;
     vk_rp_close();
     vk_cmd_after_everything(s_vk.cmd);
-    const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT,
-        RX(S->one, sx), RY(S->one, sy), RX(S->one, sx + sw) - RX(S->one, sx), RY(S->one, sy + sh) - RY(S->one, sy),
-        RX(D->one, dx), RY(D->one, dy), RX(D->one, dx + dw) - RX(D->one, dx), RY(D->one, dy + dh) - RY(D->one, dy));
+    u32 ax = RX(D->one, dx), an = RX(D->one, dx + dw) - RX(D->one, dx);         /* the scene of a race: over the whole width */
+    if (side) { ax = PX(D->one, dx); an = PX(D->one, dx + dw) - ax; }
+    else if (D->one == VK_CANVAS) s_wide_filled = dst;
+    const u32 from_x = side ? PX(S->one, sx) : RX(S->one, sx), from_n = (side ? PX(S->one, sx + sw) : RX(S->one, sx + sw)) - from_x;
+    const u32 dst_h = RY(D->one, dy + dh) - RY(D->one, dy);
+    const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT, (u32)((double)from_x * gx + 0.5), (u32)((double)RY(S->one, sy) * gy + 0.5), fsr ? an : from_n,
+        fsr ? dst_h : RY(S->one, sy + sh) - RY(S->one, sy), ax, RY(D->one, dy), an, RY(D->one, dy + dh) - RY(D->one, dy));
     vk_gt_mark("blit", D->w, D->h, 0);
     pvkCmdBlitImage(s_vk.cmd, from, VK_IMAGE_LAYOUT_GENERAL, D->im.img, VK_IMAGE_LAYOUT_GENERAL,
-                    1, &b, (linear & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+                    1, &b, (linear & 1) && !fsr ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     vk_cmd_after_everything(s_vk.cmd);
     if (batched) vk_eb_recorded();
     else vk_submit_and_wait();
@@ -3448,8 +3540,8 @@ static void vk_record_color_readback(vk_eng_obj* o, vk_buffer* st, VkDeviceSize 
     vk_barrier_image(o->im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
     if (small) {        /* nearest: the texels may be packed data, not colour */
         vk_cmd_after_everything(s_vk.cmd);
-        const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT, RS(x), RY(o->one, y),
-                                          RS(x + w) - RS(x), RY(o->one, y + h) - RY(o->one, y), 0, 0, w, h);
+        const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_COLOR_BIT, PX(o->one, x), RY(o->one, y),
+                                          PX(o->one, x + w) - PX(o->one, x), RY(o->one, y + h) - RY(o->one, y), 0, 0, w, h);
         pvkCmdBlitImage(s_vk.cmd, from, VK_IMAGE_LAYOUT_GENERAL, small->img, VK_IMAGE_LAYOUT_GENERAL,
                         1, &b, VK_FILTER_NEAREST);
         vk_cmd_after_everything(s_vk.cmd);
@@ -3725,14 +3817,14 @@ static u32 vk_eng_color_as_rg16f(void* user, u32 surface, u32 w, u32 h)
     if (!enabled || !vk_eb_active() || !t || t->fmt != VK_FORMAT_R8G8B8A8_UNORM) return 0;
     if (!w || w > t->w) return 0;
     if (!h || h > t->h) return 0;
-    const int fresh = w > s_packed_w || h > s_packed_h;
+    const int fresh = RX(t->one, w) > s_packed_w || h > s_packed_h;
     if (fresh) {
         VkFormatProperties prop;
         pvkGetPhysicalDeviceFormatProperties(s_vk.phys, VK_FORMAT_B8G8R8A8_UNORM, &prop);
         if (!(prop.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) return 0;
         vk_destroy_image(&s_packed_bgra);
         s_packed_w = s_packed_h = 0;
-        if (vk_create_image(&s_packed_bgra, VK_FORMAT_B8G8R8A8_UNORM, RS(w), RS(h),
+        if (vk_create_image(&s_packed_bgra, VK_FORMAT_B8G8R8A8_UNORM, RX(t->one, w), RS(h),
                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                             VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
             vk_destroy_image(&s_packed_bgra); return 0;
@@ -3761,7 +3853,7 @@ static u32 vk_eng_color_as_rg16f(void* user, u32 surface, u32 w, u32 h)
     vk_cmd_after_everything(s_vk.cmd);
     vk_barrier_image(s_packed_bgra.img, VK_IMAGE_ASPECT_COLOR_BIT,
                      fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL);
-    if (fresh) { s_packed_w = w; s_packed_h = h; }
+    if (fresh) { s_packed_w = RX(t->one, w); s_packed_h = h; }
     VkImageBlit b = {
         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .srcOffsets = { {0,0,0}, {(int32_t)RX(t->one, w),(int32_t)RY(t->one, h),1} },
@@ -3993,8 +4085,8 @@ static int vk_eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32
         VkImage from = z->im.img;
         u32 fx = x, fy = y;
         if (small) {
-            const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_DEPTH_BIT, RS(x), RY(z->one, y),
-                                              RS(x + w) - RS(x), RY(z->one, y + h) - RY(z->one, y), 0, 0, w, h);
+            const VkImageBlit b = vk_res_blit(VK_IMAGE_ASPECT_DEPTH_BIT, PX(z->one, x), RY(z->one, y),
+                                              PX(z->one, x + w) - PX(z->one, x), RY(z->one, y + h) - RY(z->one, y), 0, 0, w, h);
             vk_cmd_after_everything(s_vk.cmd);
             pvkCmdBlitImage(s_vk.cmd, from, VK_IMAGE_LAYOUT_GENERAL, small->img, VK_IMAGE_LAYOUT_GENERAL,
                             1, &b, VK_FILTER_NEAREST);
@@ -4671,9 +4763,14 @@ static char* vk_res_wpos(const char* hlsl)
         if (at) body = at + strlen(entries[i]);
     }
     if (!body) { VK_LOG("engine: WPOS program without a known entry, position left unscaled\n"); return NULL; }
-    const size_t cap = strlen(hlsl) + 140;
+    const size_t cap = strlen(hlsl) + 460;
     char* const out = (char*)malloc(cap);
-    if (out) snprintf(out, cap, "%.*s    input.position.xy *= float2(abs(fp_alpha.w), fp_alpha.w < 0.0 ? fp_alpha.w * -1.5 : fp_alpha.w);\n%s",
+    if (out && vk_wide_on()) {                  /* the last number is the kind of the target here */
+        const double k = (double)s_res_den / (double)s_res_num, w = k * (double)s_wide_den / (double)s_wide_num, y = s_res_tall ? 1.5 * k : k;
+        snprintf(out, cap, "%.*s    input.position.xy = fp_alpha.w == %u.0 ? input.position.xy * float2(%.9f, %.9f) : fp_alpha.w == %u.0 ? (input.position.xy - float2(%u.0, 0.0)) * %.9f"
+                 " : fp_alpha.w == %u.0 ? input.position.xy : input.position.xy * %.9f;\n%s",
+                 (int)(body - hlsl), hlsl, (unsigned)VK_WIDE, w, y, (unsigned)VK_CANVAS, vk_wide_edge(), k, (unsigned)VK_ONE, k, body);
+    } else if (out) snprintf(out, cap, "%.*s    input.position.xy *= float2(abs(fp_alpha.w), fp_alpha.w < 0.0 ? fp_alpha.w * -1.5 : fp_alpha.w);\n%s",
                       (int)(body - hlsl), hlsl, body);
     return out;
 }
@@ -4814,7 +4911,7 @@ static VkPipeline vk_eng_variant_make(vk_eng_pipe* P, u32 topo_idx)
     if (tagged)                      /* the object's number, for the frames in between */
         front = back = (VkStencilOpState){ .failOp = VK_STENCIL_OP_KEEP, .depthFailOp = VK_STENCIL_OP_KEEP, .passOp = VK_STENCIL_OP_REPLACE,
                                            .compareOp = VK_COMPARE_OP_ALWAYS, .compareMask = 0xFFu, .writeMask = 0xFFu };
-    if (rs->stencil_enable && P->rt_count > 1u && !(s_e2.warned & 1024u) && vw_want()) {
+    if (rs->stencil_enable && P->rt_count > 1u && !(s_e2.warned & 1024u) && vw_numbers()) {
         VK_LOG("a pass with %u targets uses the stencil itself\n", P->rt_count); s_e2.warned |= 1024u;
     }
     VkPipelineDepthStencilStateCreateInfo ds = {
@@ -5121,10 +5218,15 @@ static void vk_eng_clear_rect(u32 obj, int depth, VkImageAspectFlags aspect, VkC
     vk_gt_mark("clear a part", o->w, o->h, 0);
     pvkCmdBeginRenderPass(s_vk.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     const VkClearAttachment ca = { .aspectMask = aspect, .colorAttachment = 0, .clearValue = value };
-    const VkClearRect cr = { .rect = { { (int32_t)RX(o->one, x), (int32_t)RY(o->one, y) },
-                                       { RX(o->one, x + w) - RX(o->one, x), RY(o->one, y + h) - RY(o->one, y) } },
-                             .baseArrayLayer = 0, .layerCount = 1 };
-    pvkCmdClearAttachments(s_vk.cmd, 1, &ca, 1, &cr);
+    u32 cx, cn;
+    vk_span(o->one, o->w, x, w, &cx, &cn);
+    VkClearRect cr[2] = { { .rect = { { (int32_t)cx, (int32_t)RY(o->one, y) }, { cn, RY(o->one, y + h) - RY(o->one, y) } },
+                            .baseArrayLayer = 0, .layerCount = 1 } };
+    if (s_clear_sides) {
+        cr[1] = cr[0]; cr[0].rect.extent.width = vk_wide_edge();
+        cr[1].rect.offset.x = (int32_t)PX(o->one, o->w); cr[1].rect.extent.width = RX(o->one, o->w) - PX(o->one, o->w);
+    }
+    pvkCmdClearAttachments(s_vk.cmd, 1, &ca, s_clear_sides ? 2 : 1, cr);
     pvkCmdEndRenderPass(s_vk.cmd);
     vk_cmd_after_everything(s_vk.cmd);
     if (batched) vk_eb_recorded();
@@ -5419,7 +5521,8 @@ static void vk_count_lane(u32 i)
     if (n < 2u) return;
     static u64 got[VK_CQ];
     const int ok = pvkGetQueryPoolResults(s_vk.device, s_cq.pool[i], 1, n - 1u, sizeof got, got, sizeof got[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
-    const double f = (double)vk_res_f(), small[3] = { 1.0, 1.0 / (f * f), 1.5 / (f * f) };     /* a guest pixel in host pixels */
+    const double f = (double)vk_res_f(), wide = (double)s_wide_den / (double)s_wide_num;
+    const double small[5] = { 1.0, 1.0 / (f * f), 1.5 / (f * f), (s_res_tall ? 1.5 : 1.0) * wide / (f * f), 1.0 / (f * f) };     /* a guest pixel in host pixels */
     for (u32 q = 1; q < n; q++) {
         const u32 k = s_cq.of[i][q].group;
         if (ok) s_cq.g[k].sum += (double)got[q - 1u] * small[s_cq.of[i][q].small];
@@ -5954,7 +6057,7 @@ static void vk_res_ps(int one)
 {
     if (!vk_res_on() || s_e2.ps_bytes < 16u || !s_e2.ucpu) return;
     float* const at = (float*)(s_e2.ucpu + s_g.ps_off + s_e2.ps_bytes - 4u);
-    const float k = one == VK_ONE ? 1.0f : (one == VK_TALL ? -1.0f : 1.0f) * (float)s_res_den / (float)s_res_num;    /* below 0: VK_TALL */
+    const float k = vk_wide_on() ? (float)one : one == VK_ONE ? 1.0f : (one == VK_TALL ? -1.0f : 1.0f) * (float)s_res_den / (float)s_res_num;    /* below 0: VK_TALL */
     if (*at != k) { *at = k; s_e2.ps_gen = 0; }
 }
 static void vk_eng_draw_as(rsx_topology topology, const void* vertices, u32 vertex_count,
@@ -5993,14 +6096,14 @@ static void vk_eng_draw_as(rsx_topology topology, const void* vertices, u32 vert
     vk_eng_obj* zo = vk_eng_get(s_eng_bound.depth, VK_ENG_DEPTH);
     /* The depth goes by the colour's scale: a 640x540 pass (VK_TALL) gets a depth target of the canvas,
      * 1280x720 (VK_SCALED), and its rows have to lie where the colour's do. */
-    if (zo && zo->one != one && zo->one != VK_ONE && one != VK_ONE && zo->w >= w && zo->h >= h && RY(one, h) <= zo->rows) zo->one = (u8)one;
+    if (zo && zo->one != one && zo->one != VK_ONE && one != VK_ONE && zo->w >= w && zo->h >= h && RY(one, h) <= zo->rows && RX(one, w) <= zo->cols) zo->one = (u8)one;
     /* So does a small target's (VK_ONE, not scaled at all): its depth target is of the canvas too. Left as they were, the two were
      * never bound together and the draw tested against the scratch depth, which nobody clears: the garage's 256x256 picture of a
      * vehicle came out with holes. Only for a draw that uses the depth: a plain copy may still name the scene's. */
     if (zo && zo->one != one && (zo->one == VK_ONE || one == VK_ONE) && zo->w >= w && zo->h >= h &&
         RX(one, w) <= zo->cols && RY(one, h) <= zo->rows &&
         (P->rs.depth_test || P->rs.stencil_enable || P->rs.depth_bounds_test)) zo->one = (u8)one;
-    VkImageView dview = (zo && zo->w >= w && zo->h >= h && zo->one == one) ? zo->im.view : vk_eng_scratch_depth(RS(w), RS(h));
+    VkImageView dview = (zo && zo->w >= w && zo->h >= h && zo->one == one) ? zo->im.view : vk_eng_scratch_depth(RX(one, w), RS(h));
     if (!dview) return;
     const u32 dkey = (zo && dview == zo->im.view) ? s_eng_bound.depth : 0xFFFFFFFFu;
 
@@ -6139,13 +6242,15 @@ static void vk_eng_draw_as(rsx_topology topology, const void* vertices, u32 vert
         sc.extent.width = x1 > x0 ? x1 - x0 : 0; sc.extent.height = y1 > y0 ? y1 - y0 : 0;
     }
     if (vk_res_on() && one != VK_ONE) {
-        const float k = vk_res_f(), ky = one == VK_TALL ? k * 2.0f / 3.0f : k;
-        vp.x *= k; vp.y *= ky; vp.width *= k; vp.height *= ky;
-        const u32 x0 = RS((u32)sc.offset.x), y0 = RY(one, (u32)sc.offset.y);
-        sc.extent.width = RS((u32)sc.offset.x + sc.extent.width) - x0;
+        const float k = vk_res_f(), ky = vk_res_short(one) ? k * 2.0f / 3.0f : k, kx = one == VK_WIDE ? k * (float)s_wide_num / (float)s_wide_den : k;
+        vp.x *= kx; vp.y *= ky; vp.width *= kx; vp.height *= ky;
+        if (one == VK_CANVAS) vp.x += (float)vk_wide_edge();
+        u32 x0; const u32 y0 = RY(one, (u32)sc.offset.y);
+        vk_span(one, w, (u32)sc.offset.x, sc.extent.width, &x0, &sc.extent.width);
         sc.extent.height = RY(one, (u32)sc.offset.y + sc.extent.height) - y0;
         sc.offset.x = (int32_t)x0; sc.offset.y = (int32_t)y0;
     }
+    aa_jitter(s_eng_bound.depth, &P->rs, &vp.x, &vp.y);
     if (!s_said.vp || memcmp(&s_said.v, &vp, sizeof vp)) { pvkCmdSetViewport(s_vk.cmd, 0, 1, &vp); s_said.v = vp; s_said.vp = 1; }
     if (!s_said.sc || memcmp(&s_said.s, &sc, sizeof sc)) { pvkCmdSetScissor(s_vk.cmd, 0, 1, &sc); s_said.s = sc; s_said.sc = 1; }
     const u32 ref = (vw_tagged(&P->rs, P->rt_count) ? s_e2.tag : s_e2.stencil_ref) & 0xFFu;
@@ -6172,7 +6277,7 @@ static void vk_eng_draw_as(rsx_topology topology, const void* vertices, u32 vert
     if (s_said.vb != vbuf || s_said.vo != voff) {
         pvkCmdBindVertexBuffers(s_vk.cmd, 0, 1, &vbuf, &voff); s_said.vb = vbuf; s_said.vo = voff;
     }
-    const u32 cq = s_cq.on ? vk_count_query(batched, !vk_res_on() || one == VK_ONE ? 0 : one == VK_TALL ? 2 : 1) : 0u;
+    const u32 cq = s_cq.on ? vk_count_query(batched, !vk_res_on() || one == VK_ONE ? 0 : one == VK_SCALED ? 1 : (u32)one) : 0u;
     if (cq) pvkCmdBeginQuery(s_vk.cmd, s_cq.pool[s_lane], cq, VK_QUERY_CONTROL_PRECISE_BIT);
     if (ibytes) {
         if (s_said.ib != ibuf) { const VkDeviceSize o = 0; pvkCmdBindIndexBuffer(s_vk.cmd, ibuf, o, VK_INDEX_TYPE_UINT32); s_said.ib = ibuf; }
@@ -6244,6 +6349,7 @@ static struct {
 static void vk_dac_batch_done(u32 lane)
 {
     if (s_dac.sets[lane]) { pvkResetDescriptorPool(s_vk.device, s_dac.pool[lane], 0); s_dac.sets[lane] = 0; }
+    aa_batch_done(lane);
 }
 
 static void vk_dac_recycle(vk_eng_obj* o)
@@ -6508,12 +6614,14 @@ static int vk_eng_readback_defer(void* user, u32 surface, u32 x, u32 y, u32 w, u
 }
 
 #include "rsx_vk_warp.inc"
+#include "rsx_vk_aa.inc"
 
 static const rsx_draw_backend s_vk_engine_backend = {
     .warp_start           = vk_eng_warp_start,
     .warp_tag             = vk_eng_warp_tag,
     .warp_scene           = vk_eng_warp_scene,
     .warp_publish         = vk_eng_warp_publish,
+    .scene_motion         = vk_eng_scene_motion,
     .readback_defer       = vk_eng_readback_defer,
     .count_begin          = vk_eng_count_begin,
     .vs_reads_textures    = 1,
@@ -6592,7 +6700,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     pthread_mutex_init(&s_vk.queue_mu, NULL);
     pthread_mutex_init(&s_vk.present_mu, NULL);
     vk_res_init();
-    s_vk.width  = RS(width  ? width  : 1280);     /* the frame shown, dumped and read back */
+    s_vk.width  = RW(RS(width ? width : 1280));   /* the frame shown, dumped and read back */
     s_vk.height = RS(height ? height : 720);
     s_vk.dump_path = getenv("PS3RECOMP_VK_DUMP");
     /* Writing a full frame to disk on every present costs more than the
@@ -6680,6 +6788,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
      * the geometry and its sky to the far plane with it. Optional in
      * Vulkan; without it the test stays off, as before. */
     want.depthBounds = have.depthBounds;
+    want.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;     /* what FSR keeps its pictures in */
+    s_vk.ext_formats_ok = have.shaderStorageImageExtendedFormats ? 1 : 0;
     s_vk.depth_bounds_ok = have.depthBounds ? 1 : 0;
     want.occlusionQueryPrecise = have.occlusionQueryPrecise;     /* numbers, not just seen or not seen */
     s_vk.count_ok = have.occlusionQueryPrecise ? 1 : 0;

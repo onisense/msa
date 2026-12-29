@@ -1,0 +1,21 @@
+#version 450
+/* Where every texel of the scene stood one frame ago, for the FSR upscaler (rsx_vk_aa.inc): its depth, the number of the object it
+ * belongs to and that object's matrix (host clip now -> host clip then, as rsx_vk_warp.comp has it). In parts of the picture, then - now. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D t_depth;
+layout(binding = 1) uniform usampler2D t_id;
+layout(binding = 2, rg16f) uniform writeonly image2D t_out;
+layout(binding = 3, std430) readonly buffer B { mat4 m[256]; } b;
+layout(push_constant) uniform P { vec4 ndc; vec2 jitter, scale; ivec2 size; } p;   /* texels -> ndc: scale, offset; 1 / picture */
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, p.size))) return;
+    float d = texelFetch(t_depth, g, 0).r;
+    uint id = d >= 0.999999 ? 0u : texelFetch(t_id, g, 0).r;
+    vec2 at = vec2(g) + 0.5 - p.jitter;
+    vec4 h = b.m[id] * vec4(at * p.ndc.xy + p.ndc.zw, d, 1.0);
+    vec2 v = vec2(0.0);
+    if (h.w != 0.0 && !isnan(h.w)) v = clamp(((h.xy / h.w - p.ndc.zw) / p.ndc.xy - at) * p.scale, vec2(-2.0), vec2(2.0));
+    imageStore(t_out, g, vec4(v, 0.0, 0.0));
+}

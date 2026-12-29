@@ -128,7 +128,7 @@ class LauncherTests(unittest.TestCase):
         noted = {"Внутри нет файлов для этой игры", "В игре несколько файлов с таким именем, нужен архив с папками",
                  "В игре нет файла с таким именем", "Не найдено: ", "Файл не читается"}  # kept in cache/mods.json, translated when shown
         used = set(noted)
-        for f in [root / "launcher.py"] + [root / "tools" / (n + ".py") for n in "mods dlc game_setup profile_mod rpcn runs saves hd_ui".split()]:
+        for f in [root / "launcher.py"] + [root / "tools" / (n + ".py") for n in "mods dlc game_setup profile_mod rpcn runs saves hd_ui wheel".split()]:
             tree = ast.parse(f.read_text())
             fine = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body and isinstance(n.body[0], ast.Expr)}
             for n in ast.walk(tree):
@@ -174,13 +174,100 @@ class LauncherTests(unittest.TestCase):
         QTest.qWait(300)
         QTest.mouseClick(w.switches["fps_hud"], Qt.LeftButton)
         QTest.mouseClick(w.switches["ssao"].parentWidget(), Qt.LeftButton)      # the row, not the switch
-        w.switches["edges"].click()
+        w.smooth.select(0)
         self.assertFalse(w.switches["bench"].isEnabled())
         self.assertNotIn("PS3RECOMP_VK_FPS_HUD=2", w.run_env())
         for item in ("PS3RECOMP_VK_FPS_HUD=0", "MSA_SSAO=0", "MSA_MLAA=0"):
             self.assertIn(item, w.run_env())
         saved = json.loads(self.cfg.read_text())
         self.assertEqual((saved["resolution"], saved["fps_hud"], saved["ssao"]), ("2160", False, False))
+
+    def test_picture_choices(self):
+        w = self.window(edges=False)                       # the switch there was before
+        self.assertEqual(w.cfg["smooth"], "off")
+        self.assertEqual({"PS3RECOMP_AA=off", "MSA_MLAA=0"} - set(w.run_env()), set())
+        for i, (v, _) in enumerate(launcher.SMOOTH):
+            w.smooth.select(i)
+            self.assertEqual([e for e in w.run_env() if e.startswith("PS3RECOMP_AA=")], [] if v == "edges" else ["PS3RECOMP_AA=" + v])
+        for i, (v, _) in enumerate(launcher.ASPECTS):
+            w.aspect.select(i)
+            self.assertEqual([e for e in w.run_env() if "ASPECT" in e], [] if v == "16:9" else ["PS3RECOMP_ASPECT=" + v])
+        saved = json.loads(self.cfg.read_text())
+        self.assertEqual((saved["smooth"], saved["aspect"], "edges" in saved), ("fsr", "auto", False))
+        w = self.window(smooth="x", aspect=5, far="much", wheel_force=99, wheel_maps={"046D:C29B": {"steer": "bad", "cross": "b3"}, "x": {}})
+        self.assertEqual([w.cfg[k] for k in ("smooth", "aspect", "far", "wheel_force", "wheel_maps")], ["edges", "16:9", 0, 30, {"046D:C29B": {"cross": "b3"}}])
+
+    def test_draw_distance(self):
+        built = []
+        w = self.window()
+        with patch.object(launcher.profile_mod, "build", lambda out, **what: (built.append(what), Path(out).write_bytes(b"x"))):
+            self.assertEqual(w.profile_env(), [])
+            w.far.select(2)
+            self.assertTrue(w.profile_env()[-1].endswith("=" + launcher.PROFILE_MOD))
+            w.profile_env()
+            w.far.select(1)
+            w.profile_env()
+        self.assertEqual([b["far"] for b in built], [2, 1])
+        text = """<?xml version="1.0" ?><ViewportQuality>
+<GlobalConfig numViewports="1" videoOutputType="2D"><ViewportScaling variableScaling="true" /><Particles LodScaleMin="0.4" LodScaleMax="1.0" EmissionRateMin="0.5" EmissionRateMax="1.0" /><Shadows shadowFadeDistModifier="0.8" /></GlobalConfig>
+<GlobalConfig numViewports="1" videoOutputType="3D"><Shadows shadowFadeDistModifier="0.8" /></GlobalConfig>
+<ViewportConfig numViewports="4" videoOutputType="2D"><GroupSettings lodBias="1" minimumLod="2" cullThreshold="0.02" shadowCullThreshold="0.01" projectedTriangleLengthThreshold="10.0" projectedTriangleLengthThresholdZPass="8.0"/></ViewportConfig></ViewportQuality>"""
+        out = launcher.profile_mod.distance(text, 2)
+        for item in ('variableScaling="false"', 'shadowFadeDistModifier="2.40"', 'lodBias="-2.00" minimumLod="-1" cullThreshold="0.00200" shadowCullThreshold="0.00100" projectedTriangleLengthThreshold="2.5" projectedTriangleLengthThresholdZPass="8.0"',
+                     'videoOutputType="3D"><Shadows shadowFadeDistModifier="0.8"'):
+            self.assertIn(item, out)
+        self.assertRaises(ValueError, launcher.profile_mod.distance, "<other/>", 1)
+
+    def test_wheel(self):
+        w = self.window()
+        self.assertFalse([e for e in w.run_env() if "WHEEL" in e])
+        w.switches["wheel"].click()
+        w.wheel_force.select(3)
+        self.assertEqual([e for e in w.run_env() if "WHEEL" in e], ["MSA_WHEEL=auto", "MSA_WHEEL_FFB=50"])
+        # A made-up watcher: says what the test writes into a file and repeats what it is told.
+        said, told = self.top / "said", self.top / "told"
+        said.write_text("dev\t0EB7:0020\t1\t4\t20\t1\tsteer=a0:-32768:32767;cross=b0\tTest wheel\nst\t0EB7:0020\t0,0,0,0\t\t0\n")
+        code = ("import threading\n"
+                f"def back():\n for l in sys.stdin: open({str(told)!r}, 'a').write(l); print('push\\t0EB7:0020\\t', flush=True)\n import os; os._exit(0)\n"
+                f"threading.Thread(target=back).start()\nf = open({str(said)!r})\n"
+                "while True:\n l = f.readline()\n print(l, end='', flush=True) if l else time.sleep(.01)")
+        with patch.object(launcher.wheel, "watch", lambda exe: {"args": script("exec(%r)" % ("import sys, time\n" + code))}), patch.object(launcher, "EXE", __file__):
+            w.ask_wheel()
+        s = w.sheet
+        def say(*lines):
+            with open(said, "a") as f:
+                for l in lines: f.write("st\t0EB7:0020\t" + l + "\n")
+        def until(what):
+            for _ in range(200):
+                if what(): return
+                QTest.qWait(25)
+            self.fail(s.note.text())
+        until(lambda: s.key == "0EB7:0020")
+        self.assertEqual((s.caps["steer"].text(), s.caps["cross"].text(), s.caps["throttle"].text()), ("Ось 1", "Кнопка 1", "+"))
+        self.assertIn("Покажи педали", s.note.text())
+        s.caps["throttle"].click()                         # reads 0 until it is touched, rests at the top
+        for v in (31000, 10000, -32000): say(f"0,{v},0,0\t\t0"); QTest.qWait(60)
+        QTest.qWait(700)
+        self.assertEqual(s.caps["throttle"].text(), "…")   # still pressed: not known yet
+        say("0,32767,0,0\t\t0")
+        until(lambda: s.caps["throttle"].text() == "Ось 2")
+        s.caps["square"].click(); say("0,32767,0,0\t7\t0")
+        until(lambda: s.caps["square"].text() == "Кнопка 8")
+        s.caps["up"].click(); say("0,32767,0,0\t\t1")
+        until(lambda: s.caps["up"].text() == "Стрелка вверх")
+        s.caps["steer"].click()
+        for v in (20000, 32767, 0, -32768): say(f"{v},32767,0,0\t\t0"); QTest.qWait(60)      # left is the higher end here
+        until(lambda: s.caps["steer"].text() == "Ось 1")
+        s.b_push.click()
+        until(lambda: told.exists() and "Толчок отправлен" in s.note.text())
+        self.assertEqual(told.read_text(), "push 0EB7:0020 40 0\n")
+        s.invert.click()
+        proc = s.proc
+        s.close_()
+        self.assertIsNotNone(proc.poll())
+        self.assertIn("MSA_WHEEL_FFB_INVERT=1", w.run_env())
+        self.assertIn("MSA_WHEEL_MAP_0EB7_0020=steer=a0:32767:-32768;throttle=a1:32767:-32000;square=b7;up=h0:1", w.run_env())
+        self.assertEqual(json.loads(self.cfg.read_text())["wheel_maps"]["0EB7:0020"]["square"], "b7")
 
     def test_keys_can_be_bound_anew(self):
         w = self.window()
@@ -499,7 +586,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual((w.title.text(), w.b_main.isEnabled()), ("Собираю моды", False))
             w.do_run()                                          # a second press changes nothing
             self.until(lambda: start.called)
-            swap = f"PS3_FILE_SWAP={launcher.UPDATE_FILE}={launcher.MODS_BUILD}"
+            swap = f"PS3_FILE_SWAP={launcher.update_file()}={launcher.MODS_BUILD}"
             self.assertIn(swap, start.call_args.args[0])
             self.assertEqual(built(), (b"red", b"one"))
             self.assertEqual((w.title.text(), w.b_main.isEnabled()), ("Готово к запуску", True))
@@ -521,7 +608,7 @@ class LauncherTests(unittest.TestCase):
             w.set_nick_color("FF8A00")                          # the profile lies on top of the mods
             w.do_run()
             self.until(lambda: start.call_count == 4)
-            self.assertIn(f"PS3_FILE_SWAP={launcher.UPDATE_FILE}={launcher.PROFILE_MOD}", start.call_args.args[0])
+            self.assertIn(f"PS3_FILE_SWAP={launcher.update_file()}={launcher.PROFILE_MOD}", start.call_args.args[0])
             top = launcher.mods.Psarc(launcher.PROFILE_MOD)
             self.assertEqual(top.read("/" + car), b"blue")
             self.assertIn(b"0xff8a00ff", top.read(next(n for n in top.names if n.lower() == "/ui/fecss.xml")))
@@ -875,6 +962,53 @@ class LauncherTests(unittest.TestCase):
             w.sheet._yes()
         self.assertEqual(sorted(str(p) for p in game.rglob("*")), before)
         self.assertEqual((w.dlc_rows, shown("Italia Torquemada")[0]), ({}, False))
+
+    def test_editions(self):
+        """Another edition's disc: updates, folders and saves follow it, and what belongs to the first comes back with the first."""
+        g, ed, l = launcher.game_setup, launcher.edition, launcher
+        def sfo(title):
+            texts = {"TITLE": "MOTORSTORM", "TITLE_ID": title}
+            keys, data, rows = b"", b"", b""
+            for k, v in sorted(texts.items()):
+                raw = v.encode() + b"\0"
+                rows += struct.pack("<HHIII", len(keys), 0x204, len(raw), len(raw), len(data)); keys += k.encode() + b"\0"; data += raw
+            return b"\0PSF" + struct.pack("<IIII", 0x101, 20 + len(rows), 20 + len(rows) + len(keys), len(texts)) + rows + keys + data
+        def disc(title, body):
+            d = self.top / "dumps" / title / "PS3_GAME"
+            (d / "USRDIR").mkdir(parents=True)
+            (d / "PARAM.SFO").write_bytes(sfo(title)); (d / "USRDIR" / "ms3.psarc").write_bytes(b"PSAR" + body)
+            return str(d.parent)
+        def program(title):
+            (root / "elf").mkdir(exist_ok=True)
+            with open(root / "elf" / "EBOOT.elf", "wb") as f:
+                f.write(b"\x7fELF"); f.seek(ed.STAMP); f.write(ed.EDITIONS[title].stamp)
+        root = self.top / "port"
+        old = (ed.ROOT, g.ROOT, g.DISC, g.ELF, l.dlc.ROOT, l.saves.SAVES)
+        own = self.addCleanup
+        for module, name, value in ((ed, "ROOT", root), (g, "ROOT", root), (g, "DISC", root / "vfs/disc/PS3_GAME"), (g, "ELF", root / "elf"), (l.dlc, "ROOT", root), (l.mods, "ROOT", root),
+                                    (l.saves, "SAVES", root / "savedata")):
+            p = patch.object(module, name, str(value)); p.start(); own(p.stop)
+        own(lambda: (patch.stopall(), ed.changed()))
+        g.copy_disc(disc("BCUS98242", b"us"))
+        program("BCUS98242")
+        (root / "vfs/dev_hdd1").mkdir(exist_ok=True); (root / "vfs/dev_hdd1/unpacked").write_text("us")
+        self.assertEqual((ed.now().title, l.update_file()), ("BCUS98242", "/dev_hdd0/game/BCUS98242/USRDIR/ms3patchv0106.psarc"))
+        g.copy_disc(disc("BCES00484", b"eu"))
+        self.assertEqual((ed.now().title, l.dlc.TITLE, Path(l.dlc.GAME).name, Path(l.saves.SAVE).name), ("BCES00484",) * 4)
+        self.assertIn("/BCES00484/USRDIR/", l.mods.BASE)
+        self.assertEqual(l.update_file(), "/dev_hdd0/game/BCES00484/USRDIR/ms3patchv0106.psarc")
+        self.assertEqual([u[1] for u in g.to_load()], [n for _, n, _ in ed.EDITIONS["BCES00484"].updates])
+        self.assertTrue(g.address("01.01").endswith("EP9000-BCES00484_00-MS3APOCALYPSE000-A0101-V0101-PE.pkg"))
+        self.assertFalse((root / "elf/EBOOT.elf").exists(), "the American program does not run the European game")
+        self.assertFalse((root / "vfs/dev_hdd1/unpacked").exists())
+        program("BCES00484")
+        g.copy_disc(disc("BCES01104", b"second"))
+        self.assertEqual((l.dlc.TITLE, Path(l.saves.SAVE).name, l.dlc.PACKS), ("BCES01104", "BCES00484", {"BCES01104", "BCES00484"}))
+        g.copy_disc(str(self.top / "dumps/BCUS98242"))
+        self.assertEqual((ed.program(str(root / "elf/EBOOT.elf")), (root / "vfs/dev_hdd1/unpacked").read_text()), ("BCUS98242", "us"))
+        with self.assertRaisesRegex(g.SetupError, "BCES00484"):
+            g.copy_disc(disc("BLES00001", b"other"))
+        self.assertEqual(ed.now().title, "BCUS98242")
 
     def test_saves_are_copied_and_replaced(self):
         folder = tempfile.TemporaryDirectory()

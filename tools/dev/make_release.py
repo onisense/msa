@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import host
 NAME = "MotorStorm-Apocalypse-PC-Beta-" + host.VERSION
-TOP = ["LICENSE", "README.md", "launcher.py", "servers/motorstorm-world-online.png"]
+TOP = ["LICENSE", "THIRD_PARTY.md", "README.md", "launcher.py", "servers/motorstorm-world-online.png"]
 TOOLS = ["tools/*.py", "tools/hd_ui.c", "tools/lang/*.json", "tools/spu_seeds/*"]
 PORT = ["port/*.cpp", "port/*.h", "port/*.inc", "port/CMakeLists.txt"]
 REPO = ["CMakeLists.txt", "LICENSE", "README.md", "CONTRIBUTORS.md", "CITATION.cff", "requirements.txt", "cmake", "config", "include", "libs", "runtime", "templates", "third_party", "tools"]

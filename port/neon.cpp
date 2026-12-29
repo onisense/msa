@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-extern "C" { extern int (*g_neon_pick)(const float at[3], float rgb[3]); extern uint32_t g_neon_draws; }
+extern "C" { extern int (*g_neon_pick)(const float at[3], float rgb[3]); extern uint32_t g_neon_draws; const char* cellGame_get_title_id(void); }
 
 namespace {
 enum : uint32_t { NAME = 0x30, LOW = 0xB8, HIGH = 0xBC, VALUE = 0xD8 };
@@ -162,7 +162,7 @@ std::string whose(const std::string& at)
 {
     namespace fs = std::filesystem; std::error_code e; std::string best; const auto t = fs::last_write_time(at, e); if (e) return best;
     auto least = fs::file_time_type::duration::max();
-    for (const auto& u : fs::directory_iterator(fs::path(at).parent_path() / "game/BCUS98242/USRDIR/Liveries", e)) {
+    for (const auto& u : fs::directory_iterator(fs::path(at).parent_path() / "game" / cellGame_get_title_id() / "USRDIR/Liveries", e)) {
         if (u.path().filename() == "Cache") continue;
         std::error_code e2;
         for (const auto& f : fs::directory_iterator(u.path(), e2)) {

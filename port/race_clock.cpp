@@ -3,6 +3,7 @@
  * global PPU/RSX timebase is a substitute for the duration of this update. */
 #include "ppu_recomp.h"
 #include "race_clock.h"
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -13,9 +14,12 @@ extern "C" unsigned cellGcm_flip_request_count(void);
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 
 static bool race_fix, race_trace;
+extern "C" std::atomic<unsigned> g_race_updates;
+std::atomic<unsigned> g_race_updates{0};     /* grows while a race goes on (wheel.cpp) */
 
 static void race_update(ppu_context* ctx)
 {
+    g_race_updates.fetch_add(1, std::memory_order_relaxed);
     if (ctx->thread_id == 1 && (ctx->lr == 0x0058DC60u || ctx->lr == 0x0058DC34u)) {
         using Clock = std::chrono::steady_clock;
         const auto now = Clock::now();
@@ -76,5 +80,5 @@ extern "C" void port_register_race_clock(void)
     const char* trace = std::getenv("MSA_RACE_TRACE");
     race_fix = !fix || std::strcmp(fix, "1") == 0;
     race_trace = trace && std::strcmp(trace, "1") == 0;
-    if (race_fix || race_trace) ppu_register_function(0x001B2660u, race_update);
+    if (race_fix || race_trace || std::getenv("MSA_WHEEL")) ppu_register_function(0x001B2660u, race_update);
 }

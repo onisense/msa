@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The launcher's own mod: the player's picture as one more multiplayer icon, and the nick's colour.
+"""The launcher's own mod: the player's picture as one more multiplayer icon, the nick's colour, the draw distance.
 It goes on top of every other mod. The game's own files are only read.
 
 The game knows an icon by the name of its picture (player_icon_small_<n>.dds) and tells other players that
@@ -17,6 +17,7 @@ REWARDS = "/data/trophiesandrewards/gui_rewards_info.xml"
 RANKS = "/data/trophiesandrewards/ranking_unlocks.xml"
 NAME = "player_icon_%s_%d.dds"
 FOLDER = "assets/ui/art/fe/playerlist/player_icon_%s/"
+QUALITY = "/scripts/viewportquality.xml"
 MENUS = ("/ui/fe/carrier_menus.xml", "/ui/fe/organiser.xml", "/ui/fe/playerlistoptions.xml")
 
 
@@ -130,9 +131,50 @@ def newest(name, first):
     raise ValueError(tr("в игре нет ") + name)
 
 
-def changes(base, small=None, large=None, colour=None):
-    """{name in the game: bytes}. small and large are 32x32 and 128x128 RGBA, colour is RRGGBB."""
+# How far things keep their detail (lod), how small they may get on the screen before they vanish (cull, a factor), how far the shadows
+# reach, how short a triangle's edge may be. The last step is that of nynjardin's port, https://github.com/nynjardin/motorstorm-apocalypse-recomp
+# (port/psarc_quality_max.json, MIT, see THIRD_PARTY.md).
+FAR = {1: dict(lod=-1.5, cull=0.35, shadow=1.8, edge=5.0), 2: dict(lod=-3.0, cull=0.1, shadow=3.0, edge=2.5)}
+
+
+def distance(text, far):
+    """viewportquality.xml for a greater draw distance; the 3D television modes stay."""
+    f, done = FAR[far], 0
+
+    def put(tag, **values):
+        for key, new in values.items():
+            tag, n = re.subn(r'(\b%s=")([^"]*)"' % key, lambda m: '%s%s"' % (m[1], new(m[2]) if callable(new) else new), tag, count=1)
+            if n != 1: raise ValueError(tr("незнакомый файл дальности прорисовки"))
+        return tag
+
+    def one(kind, **values):
+        nonlocal block
+        block, n = re.subn(r"<%s [^>]*>" % kind, lambda m: put(m[0], **values), block)
+        if not n: raise ValueError(tr("незнакомый файл дальности прорисовки"))
+
+    parts = re.split(r'(?=<(?:GlobalConfig|ViewportConfig) )', text)
+    for i, block in enumerate(parts):
+        head = re.match(r'<(\w+) numViewports="\d" videoOutputType="(2D|DualView)">', block)
+        if not head: continue
+        if head[1] == "GlobalConfig":
+            one("ViewportScaling", variableScaling="false")
+            one("Particles", LodScaleMin="1.0", LodScaleMax="1.0", EmissionRateMin="1.0", EmissionRateMax="1.0")
+            one("Shadows", shadowFadeDistModifier=lambda v: "%.2f" % (float(v) * f["shadow"]))
+        else:
+            cull = lambda v: "%.5f" % (float(v) * f["cull"])
+            one("GroupSettings", lodBias=lambda v: "%.2f" % (float(v) + f["lod"]), minimumLod="-1", cullThreshold=cull, shadowCullThreshold=cull,
+                projectedTriangleLengthThreshold="%.1f" % f["edge"])
+        parts[i] = block; done += 1
+    if not done: raise ValueError(tr("незнакомый файл дальности прорисовки"))
+    return "".join(parts)
+
+
+def changes(base, small=None, large=None, colour=None, far=0):
+    """{name in the game: bytes}. small and large are 32x32 and 128x128 RGBA, colour is RRGGBB, far is 0, 1 or 2."""
     out = {}
+    if far:
+        name, data = newest(QUALITY, base)
+        out[name] = distance(data.decode("latin1"), far).encode("latin1")
     if small and large:
         name, data = newest(ART, base)
         art = Rpk(data)

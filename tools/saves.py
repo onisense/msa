@@ -3,16 +3,23 @@
 
   saves.py list                 the current save, the backups and the saves found in the folder ../saves
   saves.py backup [NAME]
-  saves.py use SOURCE           a backup, a folder, or a zip/7z with a save of BCUS98242
+  saves.py use SOURCE           a backup, a folder, or a zip/7z with a save of the game
 
 A save copied from a PS3 is encrypted; the port (like RPCS3) keeps plain files, so it is decrypted on the way in."""
 import hashlib, hmac, os, re, shutil, struct, subprocess, sys, tempfile, time, zipfile
-import host
+import edition, host
 from tongue import tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GAME = "BCUS98242"
-SAVE = os.path.join(ROOT, "vfs/gamedata/dev_hdd0/home/00000001/savedata", GAME)
+SAVES = os.path.join(ROOT, "vfs/gamedata/dev_hdd0/home/00000001/savedata")
+
+
+def _follow(e):
+    global SAVE
+    SAVE = os.path.join(SAVES, e.lead)
+edition.follow(_follow)
+
+
 BACKUPS = os.path.join(ROOT, "saves")
 FOLDER = os.path.join(os.path.dirname(ROOT), "saves")
 DATA = "AUTOSAVE.DAT"
@@ -65,9 +72,9 @@ def _cbc(key, iv, data): return _aes("cbc", key, data, iv, True)
 def find(top):
     """The folder of this game's save inside an unpacked archive"""
     hits = [d for d, _, fs in os.walk(top) if DATA in fs]
-    own = [d for d in hits if os.path.basename(d) == GAME]
+    own = [d for d in hits if os.path.basename(d) == os.path.basename(SAVE)] or [d for d in hits if os.path.basename(d) in edition.EDITIONS]
     if own or len(hits) == 1: return (own or hits)[0]
-    raise SaveError(tr("здесь нет сейва MotorStorm Apocalypse (BCUS98242)"))
+    raise SaveError(tr("здесь нет сейва MotorStorm Apocalypse"))
 
 
 def read(src):

@@ -44,9 +44,10 @@ static int vw_want(void)
     return v;
 }
 static int vw_running(void) { return VW.on; }
+static int vw_numbers(void) { return vw_want() || aa_mode() == AA_FSR; }        /* do the scene's draws write their object's number? */
 static int vw_tagged(const rsx_be_render_state* rs, u32 rt_count)
 {
-    return rt_count > 1u && rs->depth_test && !rs->stencil_enable && !rs->blend_enable && vw_want();     /* a decal goes with what it lies on */
+    return rt_count > 1u && rs->depth_test && !rs->stencil_enable && !rs->blend_enable && vw_numbers();     /* a decal goes with what it lies on */
 }
 static u64 vw_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec; }
 
@@ -122,6 +123,7 @@ static int vk_eng_warp_scene(void* user, u32 color, u32 depth, const rsx_be_warp
         vk_eng_clear_color(user, s->layer[k], c);
         layer[k] = s->layer[k];
     }
+    vk_wide_sides(color);
     C = vk_eng_get(color, VK_ENG_COLOR); D = vk_eng_get(depth, VK_ENG_DEPTH);
     const u32 dw = RX(D->one, D->w), dh = D->rows;
     if (!s_eb_pending && vk_begin()) return 0;
@@ -140,6 +142,10 @@ static int vk_eng_warp_scene(void* user, u32 color, u32 depth, const rsx_be_warp
     const float kx = (float)RX(D->one, D->w) / (float)D->w, ky = (float)RY(D->one, D->h) / (float)D->h;
     for (u32 k = 0; k < 4u; k++) { s->w.viewport[k] *= k & 1u ? ky : kx; s->w.src[k] *= k & 1u ? ky : kx; }
     for (u32 k = 0; k < 4u; k++) s->w.dst[k] /= (float)(k & 1u ? C->h : C->w);
+    if (C->one == VK_CANVAS && s_wide_filled != color) {        /* a wide screen, no race: the scene stands in the middle */
+        const float n = (float)s_wide_den / (float)s_wide_num;
+        s->w.dst[0] = 0.5f + (s->w.dst[0] - 0.5f) * n; s->w.dst[2] *= n;
+    }
     return 1;
 }
 /* PS3RECOMP_WARP_SLOTS=@<file>:<count>:<dir>: once <file> exists, what the next frames left in their slots, for a look
@@ -180,6 +186,7 @@ static void vk_eng_warp_publish(void* user, u32 surface, int scene, u64 ns)
     vk_gt_picture();
     vk_eng_obj* o = vk_eng_get(surface, VK_ENG_COLOR);
     const int i = o && o->fmt == VK_FORMAT_R8G8B8A8_UNORM && vk_eb_active() ? vw_take() : -1;
+    vk_wide_sides(surface); s_wide_filled = 0;
     vw_slot* s = i < 0 ? NULL : &VW.s[i];
     if (s && !scene) {
         const u32 w = RX(o->one, o->w), h = RY(o->one, o->h);
@@ -240,19 +247,19 @@ static int vw_inv(double* o, const double* m)
 }
 static void vw_wide(double* o, const float* m) { for (int i = 0; i < 16; i++) o[i] = m[i]; }
 /* For every object: clip of this frame -> clip `t` frames on. In the camera's axes every point goes on in a straight line. */
-static int vw_matrices(const vw_slot* s, double t, float (*out)[16])
+static int vw_matrices(const rsx_be_warp* s, double t, float (*out)[16])
 {
     double clip[16], back[16], v[16], vw[16], iv[16], a[16], b[16], c[16];
-    vw_wide(clip, s->w.clip); vw_wide(v, s->w.view); vw_wide(vw, s->w.view_was);
+    vw_wide(clip, s->clip); vw_wide(v, s->view); vw_wide(vw, s->view_was);
     if (!vw_inv(back, clip) || !vw_inv(iv, v)) return 0;
-    for (u32 i = 0; i < s->w.ids; i++) {
+    for (u32 i = 0; i < s->ids; i++) {
         double was[16]; vw_wide(was, s->was[i]);
         vw_mul(a, was, vw);
         for (int k = 0; k < 16; k++) b[k] = (1.0 + t) * v[k] - t * a[k];
         vw_mul(a, b, iv); vw_mul(c, a, clip); vw_mul(a, back, c);
         for (int k = 0; k < 16; k++) out[i][k] = (float)a[k];
     }
-    for (u32 i = s->w.ids; i < VW_IDS; i++) memcpy(out[i], out[0], sizeof out[0]);
+    for (u32 i = s->ids; i < VW_IDS; i++) memcpy(out[i], out[0], sizeof out[0]);
     return 1;
 }
 
@@ -356,7 +363,7 @@ static void vw_show(u64 now)
     vk_wait_fences(1, &s_vk.win_fence[ws], 2, __LINE__);
     const int ready = vw_ring_ready(ws);
     if (!ready) return;
-    const int warp = s->scene && vw_matrices(s, t, (float (*)[16])VW.r[ws].ub.ptr);
+    const int warp = s->scene && vw_matrices(&s->w, t, (float (*)[16])VW.r[ws].ub.ptr);
     u32 idx = 0;
     VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, VK_HIDDEN_WAIT_NS, s_vk.win_acq[ws], VK_NULL_HANDLE, &idx);
     if (r == VK_TIMEOUT || r == VK_NOT_READY) { VW.resized = VW.unseen = 1; return; }     /* nobody shows the window: the game goes on without it */

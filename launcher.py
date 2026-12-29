@@ -25,6 +25,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
 import dlc
+import edition
 import game_setup
 import host
 import mods
@@ -34,6 +35,7 @@ import hd_ui
 import runs
 import saves
 import tongue
+import wheel
 from tongue import decimal, plural, tr
 
 try:
@@ -61,11 +63,14 @@ AVATAR = os.path.join(ROOT, "profile", "avatar.png")
 PROFILE_MOD = os.path.join(ROOT, "profile", mods.PATCH)
 MODS_BUILD = os.path.join(ROOT, "profile", "mods.psarc")              # включённые моды одним файлом
 HD_BUILD = os.path.join(ROOT, "profile", "hd_ui.bin")                 # увеличенные картинки меню
-UPDATE_FILE = "/dev_hdd0/game/BCUS98242/USRDIR/" + mods.PATCH       # его место внутри игры
+
+
+def update_file(): return f"/dev_hdd0/game/{edition.now().title}/USRDIR/{mods.PATCH}"      # его место внутри игры
+
 
 CHECKS = [  # (подпись, путь, что делать, если нет: own — страница «Установка»)
     (tr("Файлы диска"), "vfs/disc/PS3_GAME/USRDIR/ms3.psarc", "own"),
-    (tr("Обновление 1.06"), "vfs/dev_hdd0/game/BCUS98242/USRDIR/ms3patchv0106.psarc", "own"),
+    (tr("Обновление 1.06"), "vfs/dev_hdd0/game/{title}/USRDIR/ms3patchv0106.psarc", "own"),
     (tr("Программа игры"), "elf/EBOOT.elf", "own"),
     (tr("Прошивка"), "firmware/libfreetype.prx", "own"),
     (tr("Код ps3recomp"), "repo/CMakeLists.txt", "setup"),
@@ -84,7 +89,6 @@ TOGGLES = [  # (ключ, раздел, подпись, пояснение, пе
     ("skip_intro", "start", tr("Пропускать заставку"), tr("Без логотипа и вступительного ролика, сразу к главному меню"), "MSA_SKIP_INTRO", "1", None),
     ("cursor", "menu", tr("Мышь в меню игры"), tr("Наведение подсвечивает пункт, левая кнопка выбирает, правая возвращает назад, колесо листает"), "MSA_CURSOR", None, "0"),
     ("sharp_ui", "menu", tr("Чёткое меню"), tr("Буквы и значки в меню и гонке без размытия. Первый запуск дольше минут на десять"), None, None, None),
-    ("edges", "effects", tr("Сглаживание"), tr("Ровные края у проводов, столбов и машин"), "MSA_MLAA", None, "0"),
     ("motion_blur", "effects", tr("Размытие в движении"), "", "MSA_MOTION_BLUR", None, "0"),
     ("ssao", "effects", tr("Мягкие тени"), "SSAO", "MSA_SSAO", None, "0"),
     ("guest_shaders", "debug", tr("Шейдеры игры"), tr("Без них картинка неполная"), "PS3RECOMP_VK_GUEST_PROGRAMS", "1", "0"),
@@ -273,6 +277,12 @@ GAME_LANGS = [(SYSTEM, tr("Как в системе")), ("en", "English"), ("ru"
 # Высота кадра (PS3RECOMP_RES_HEIGHT). Больше экрана — кадр ужимается, и края становятся глаже.
 RESOLUTIONS = [("720", "1280×720"), ("1080", "1920×1080"), ("1440", "2560×1440"), ("2160", "4K")]
 
+# Форма картинки (PS3RECOMP_ASPECT): в гонке по бокам видно больше, меню остаются посередине.
+ASPECTS = [("16:9", "16:9"), ("21:9", "21:9"), ("32:9", "32:9"), ("auto", tr("По экрану"))]
+# Сглаживание (PS3RECOMP_AA) и дальность прорисовки (profile_mod.FAR).
+SMOOTH = [("off", tr("Нет")), ("edges", tr("Обычное")), ("smaa", "SMAA"), ("fsr", "FSR 3.1")]
+FAR = [(0, tr("Обычная")), (1, tr("Больше")), (2, tr("Максимум"))]
+
 # Цвет счётчика fps в игре (PS3RECOMP_VK_FPS_COLOR): готовые, первый — как был всегда.
 HUD_COLORS = ("00FF00", "FFFFFF", "FFD400", "FF8A00", "FF3B30", "FF4FC3", "9B6BFF", "35C3FF")
 # Те же буквы, что рисует игра (rsx_vk_fps_hud.h).
@@ -293,7 +303,8 @@ NICK = r"[A-Za-z][A-Za-z0-9_-]{2,15}"             # правила имён PSN:
 NO_COLOR = "FFFFFF"                                # так ник рисует сама игра
 
 DEFAULTS = {"lang": "", "game_lang": SYSTEM, "nick": "", "nick_color": NO_COLOR, "rpcs3": "", "pup": "", "seconds": 0, "gpu": AUTO, "fps_limit": "60", "extra": "", "fullscreen": False, "skip_intro": False, "cursor": True, "sharp_ui": True, "mods": [], "servers": [], "server": MWO["id"], "online": False, "between": True, "ahead": True, "fps_hud": True, "bench": True, "fps_color": HUD_COLORS[0],
-            "edges": True, "motion_blur": True, "ssao": True, "resolution": "1080", "keys": {}, "scheme": "New", "guest_shaders": True,
+            "aspect": "16:9", "smooth": "edges", "far": 0, "wheel": False, "wheel_force": 30, "wheel_invert": False, "wheel_maps": {},
+            "motion_blur": True, "ssao": True, "resolution": "1080", "keys": {}, "scheme": "New", "guest_shaders": True,
             "verbose": False, "game_log": False, "hang_dump": False, "lenient_hle": False}
 
 # Только оттенки серого.
@@ -347,7 +358,11 @@ def load_cfg():
     try:
         with open(CFG, encoding="utf-8") as f:
             saved = json.load(f)
-            return {**DEFAULTS, **saved} if isinstance(saved, dict) else dict(DEFAULTS)
+            if not isinstance(saved, dict):
+                return dict(DEFAULTS)
+            if saved.pop("edges", True) is False:          # до выбора сглаживания был один переключатель
+                saved.setdefault("smooth", "off")
+            return {**DEFAULTS, **saved}
     except (OSError, ValueError):
         return dict(DEFAULTS)
 
@@ -367,7 +382,7 @@ def gpu_name(value):
 
 def next_step(root=ROOT):
     """Чего не хватает: (own | setup | build | play, подписи недостающего)."""
-    missing = [(name, kind) for name, path, kind in CHECKS if not os.path.exists(os.path.join(root, path))]
+    missing = [(name, kind) for name, path, kind in CHECKS if not os.path.exists(os.path.join(root, path.format(title=edition.now().title)))]
     for kind in ("own", "setup", "build"):
         names = [name for name, k in missing if k == kind]
         if names:
@@ -935,15 +950,15 @@ class ModList(QWidget):
 class Fade(QWidget):
     """Плавное исчезновение карточек у края прокрутки вместо ровного среза."""
 
-    def __init__(self, parent, top):
+    def __init__(self, parent, top, over=BG):
         super().__init__(parent)
-        self.top = top
+        self.top, self.over = top, over
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
     def paintEvent(self, _):
         g = QLinearGradient(0, 0, 0, self.height())
-        g.setColorAt(0 if self.top else 1, QColor(BG))
-        clear = QColor(BG)
+        g.setColorAt(0 if self.top else 1, QColor(self.over))
+        clear = QColor(self.over)
         clear.setAlpha(0)
         g.setColorAt(1 if self.top else 0, clear)
         QPainter(self).fillRect(self.rect(), g)
@@ -952,7 +967,7 @@ class Fade(QWidget):
 class SmoothScroll(QScrollArea):
     """Колесо мыши прокручивает плавно; тачпад и так даёт мелкие шаги."""
 
-    def __init__(self, inner):
+    def __init__(self, inner, over=BG):
         super().__init__()
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -961,7 +976,7 @@ class SmoothScroll(QScrollArea):
         self.setWidget(inner)
         self._goal = self._pos = 0.0
         self._was, self._put = 0.0, None        # время прошлого шага и что он поставил
-        self.fades = Fade(self, True), Fade(self, False)
+        self.fades = Fade(self, True, over), Fade(self, False, over)
         self.verticalScrollBar().valueChanged.connect(self._edges)
         self.verticalScrollBar().rangeChanged.connect(self._edges)
 
@@ -1517,6 +1532,166 @@ class KeyCap(Pill):
         else:
             p.setPen(QColor(TEXT))
             p.drawText(self.rect(), Qt.AlignCenter, self.text())
+
+
+class Bar(QWidget):
+    """Где сейчас ось: у педалей от края, у руля от середины."""
+
+    def __init__(self, middle=False):
+        super().__init__()
+        self.middle, self.value = middle, None
+        self.setFixedSize(150, 10)
+
+    def show_value(self, v):
+        if v != self.value:
+            self.value = v
+            self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(FIELD))
+        p.drawRoundedRect(self.rect(), 5, 5)
+        if self.value is not None:
+            w, x = self.width(), self.value * self.width()
+            p.setBrush(QColor(WHITE))
+            p.drawRoundedRect(QRectF(min(x, w / 2) - 5, 0, abs(x - w / 2) + 10, 10) if self.middle else QRectF(0, 0, max(10 if x > 1 else 0, x), 10), 5, 5)
+
+
+class WheelSheet(Sheet):
+    """Руль и педали: что где лежит, живые полоски, назначение и проба отдачи."""
+    line = Signal(str)
+
+    def __init__(self, parent, command):
+        self.cfg, self.devices, self.catch, self.key = parent.cfg, wheel.Devices(), None, None
+        self.caps, self.bars = {}, {}
+        form = QWidget()
+        box = QVBoxLayout(form)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(12)
+        self.note = label(tr("Подключи руль"), None, True)
+        self.note.setMinimumHeight(48)
+        box.addWidget(self.note)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        for i, (name, text) in enumerate(wheel.AXES):
+            self.bars[name] = Bar(name == "steer")
+            for c, w in enumerate((label(text), self.bars[name], self._cap(name, text))):
+                grid.addWidget(w, i, c, 1, 1 if c < 2 else 2, Qt.AlignVCenter | (Qt.AlignRight if c == 2 else Qt.AlignLeft))
+        half = len(wheel.BUTTONS) // 2
+        for i, (name, text) in enumerate(wheel.BUTTONS):
+            cell = QHBoxLayout()
+            cell.addWidget(label(text), 1)
+            cell.addWidget(self._cap(name, text))
+            grid.addLayout(cell, 5 + i % half, 0 if i < half else 2, 1, 2)
+        grid.setRowMinimumHeight(4, 12)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        table = QWidget()
+        grid.setContentsMargins(0, 0, 14, 0)
+        table.setLayout(grid)
+        self.scroll = SmoothScroll(table, CARD)
+        self.scroll.setFixedHeight(min(table.sizeHint().height(), max(200, parent.height() - 350)))      # маленькое окно: список листается
+        box.addWidget(self.scroll)
+        self.invert = Switch(tr("Отдача в другую сторону"), self.cfg["wheel_invert"])
+        self.invert.toggled.connect(lambda on: self.parent().set_cfg("wheel_invert", on))
+        self.b_push = Pill(tr("Толкнуть руль"), self.push, height=42)
+        for text, w in ((tr("Проба отдачи: руль должен слегка повернуться влево"), self.b_push), (tr("Отдача в другую сторону"), self.invert)):
+            row = QHBoxLayout()
+            row.addWidget(label(text, "hint", True), 1)
+            row.addWidget(w)
+            box.addLayout(row)
+        super().__init__(parent, tr("Руль"), "", tr("Готово"), None, tr("Вернуть как было"), form)
+        self.findChild(QFrame, "card").setFixedWidth(780)
+        for b in self.findChildren(Pill):
+            if b.text() == tr("Вернуть как было"):
+                b.clicked.disconnect()
+                b.clicked.connect(self.reset)
+        self.line.connect(self.read)
+        self.tick = QTimer(self, interval=30)
+        self.tick.timeout.connect(self.step)
+        self.tick.start()
+        self.proc = subprocess.Popen(**command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+        threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+        self.show_map()
+
+    def _cap(self, name, text):
+        cap = self.caps[name] = KeyCap("+", lambda: self.wait_for(name, text), height=36)
+        cap.setMinimumWidth(130)
+        cap.setAccessibleName(text)
+        return cap
+
+    def _reader(self, proc):
+        try:
+            for line in proc.stdout:
+                self.line.emit(line)
+        except (RuntimeError, ValueError):          # окно закрыли
+            pass
+
+    def read(self, line):
+        pushed = self.devices.feed(line)
+        if pushed:
+            self.note.setText(tr("Руль не принял толчок: ") + pushed[1] if pushed[1] else tr("Толчок отправлен. Если руль пошёл вправо, включи «Отдача в другую сторону»."))
+        # Главный — руль; если система не знает руля среди подключённого, показывать нечего: игра его тоже не возьмёт.
+        if self.devices.wheel() != self.key and self.key not in self.devices.all or not self.key:
+            self.key, self.catch = self.devices.wheel(), None
+            self.show_map()
+
+    def map(self):
+        d = self.devices.all.get(self.key)
+        return {**d["map"], **self.cfg["wheel_maps"].get(self.key, {})} if d else {}
+
+    def show_map(self):
+        d, m = self.devices.all.get(self.key), self.map()
+        for name, cap in self.caps.items():
+            cap.setText(wheel.title(m.get(name)))
+            cap.updateGeometry()
+            cap.setEnabled(bool(d))
+        self.b_push.setEnabled(bool(d))
+        lost = [t for n, t in wheel.AXES[1:3] if n not in m]
+        self.note.setText(tr("Подключи руль") if not d else d["name"] + (". " + tr("Покажи педали: нажми «+» рядом с ними") if lost else ""))
+
+    def wait_for(self, name, text):
+        self.show_map()
+        self.catch = wheel.Catch(name, self.key, self.devices, time.monotonic())
+        self.caps[name].setText("…")
+        self.note.setText(tr("Поверни руль до упора влево, потом до упора вправо") if name == "steer" else
+                          tr("{}: нажми педаль до упора и отпусти").format(text) if name in self.bars else tr("{}: нажми кнопку на руле").format(text))
+
+    def step(self):
+        m = self.map()
+        for name, bar in self.bars.items():
+            bar.show_value(self.devices.value(self.key, m.get(name)))
+        found = self.catch and self.key and self.catch.step(self.devices, time.monotonic())
+        if found:
+            maps = {k: dict(v) for k, v in self.cfg["wheel_maps"].items()}
+            maps.setdefault(self.key, {})[self.catch.control] = found
+            self.catch = None
+            self.parent().set_cfg("wheel_maps", maps)
+            self.show_map()
+
+    def push(self):
+        try:
+            self.proc.stdin.write(f"push {self.key} {max(15, min(40, self.cfg['wheel_force']))} {int(self.cfg['wheel_invert'])}\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            self.note.setText(tr("Руль не отвечает"))
+
+    def reset(self):
+        self.catch = None
+        self.parent().set_cfg("wheel_maps", {k: v for k, v in self.cfg["wheel_maps"].items() if k != self.key})
+        self.show_map()
+
+    def close_(self):
+        self.tick.stop()
+        try:
+            self.proc.stdin.close()                 # он сам выходит, когда его больше не слушают
+            self.proc.wait(1)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+        super().close_()
 
 
 class ActionRow(QWidget):
@@ -2331,6 +2506,12 @@ class Launcher(QWidget):
             self.cfg["fps_limit"] = "60"
         if self.cfg["resolution"] not in dict(RESOLUTIONS):
             self.cfg["resolution"] = DEFAULTS["resolution"]
+        for key, known in (("aspect", ASPECTS), ("smooth", SMOOTH), ("far", FAR)):
+            if self.cfg[key] not in [v for v, _ in known]:
+                self.cfg[key] = DEFAULTS[key]
+        if self.cfg["wheel_force"] not in wheel.FORCES:
+            self.cfg["wheel_force"] = DEFAULTS["wheel_force"]
+        self.cfg["wheel_maps"] = wheel.clean(self.cfg["wheel_maps"])
         if self.cfg["game_lang"] not in dict(GAME_LANGS):
             self.cfg["game_lang"] = SYSTEM
         if self.cfg["scheme"] not in dict(SCHEMES):
@@ -2550,13 +2731,13 @@ class Launcher(QWidget):
             env += [f"PS3_NP_ONLINE_ID={self.cfg['nick']}", "PS3_OPEN_PSID=" + "0" * 32]
         color = self.cfg["nick_color"] if self.cfg["nick_color"] != NO_COLOR else None
         picture = QImage(AVATAR)
-        if not color and picture.isNull():
-            return env + ([f"PS3_FILE_SWAP={UPDATE_FILE}={base}"] if base else [])
-        stamp = [color]
+        if not color and picture.isNull() and not self.cfg["far"]:
+            return env + ([f"PS3_FILE_SWAP={update_file()}={base}"] if base else [])
+        stamp = [color, self.cfg["far"]]
         for path in (AVATAR, mods.BASE, mods.__file__, profile_mod.__file__) + ((base,) if base else ()):
             stamp.append([os.stat(path).st_mtime_ns, os.stat(path).st_size] if os.path.exists(path) else None)
         if not self._built(PROFILE_MOD, stamp):
-            what = {"colour": color, **({"base": base} if base else {})}
+            what = {"colour": color, **({"far": self.cfg["far"]} if self.cfg["far"] else {}), **({"base": base} if base else {})}
             if not picture.isNull():
                 for name, size in (("small", 32), ("large", 128)):
                     p = picture.scaled(size, size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888)
@@ -2564,7 +2745,7 @@ class Launcher(QWidget):
             os.makedirs(os.path.dirname(PROFILE_MOD), exist_ok=True)
             profile_mod.build(PROFILE_MOD, **what)
             self._remember(PROFILE_MOD, stamp)
-        return env + [f"PS3_FILE_SWAP={UPDATE_FILE}={PROFILE_MOD}"]
+        return env + [f"PS3_FILE_SWAP={update_file()}={PROFILE_MOD}"]
 
     def _switches(self, section):
         rows = []
@@ -2609,6 +2790,11 @@ class Launcher(QWidget):
         self.gpu.changed.connect(lambda v: self.set_cfg("gpu", v))
         self.res = Segmented([t for _, t in RESOLUTIONS], [v for v, _ in RESOLUTIONS].index(self.cfg["resolution"]), inner=True)
         self.res.changed.connect(lambda i: self.set_cfg("resolution", RESOLUTIONS[i][0]))
+        def choice(key, known):
+            s = Segmented([t for _, t in known], [v for v, _ in known].index(self.cfg[key]), inner=True)
+            s.changed.connect(lambda i: self.set_cfg(key, known[i][0]))
+            return s
+        self.aspect, self.smooth, self.far = choice("aspect", ASPECTS), choice("smooth", SMOOTH), choice("far", FAR)
         self.b_color = ColorButton("", self.ask_color, height=42)
         self.b_color.setAccessibleName(tr("Цвет счётчика fps"))
         self.b_color.show_color(self.cfg["fps_color"])
@@ -2622,13 +2808,17 @@ class Launcher(QWidget):
         section(tr("Язык"), card([Row(tr("Язык лаунчера"), self.lang, tr("Лаунчер откроется заново")),
                                   Row(tr("Язык игры"), self.game_lang, tr("Меню и субтитры. Виден после нового запуска игры"))]))
         section(tr("Запуск"), card(self._switches("start")))
-        section(tr("Экран"), card([Row(tr("Разрешение"), self.res), Row(tr("Кадров в секунду"), self.fps)] + self._switches("screen")
+        section(tr("Экран"), card([Row(tr("Разрешение"), self.res),
+                                    Row(tr("Формат экрана"), self.aspect, tr("На широком экране в гонке видно больше по бокам, меню остаётся посередине")),
+                                    Row(tr("Кадров в секунду"), self.fps)] + self._switches("screen")
                               + [Row(tr("Цвет счётчика"), self.b_color), Row(tr("Видеокарта"), self.gpu)]))
         self.switches["bench"].setEnabled(self.cfg["fps_hud"])
         self.switches["fps_hud"].toggled.connect(self.b_color.setEnabled)
         self.switches["fps_hud"].toggled.connect(self.switches["bench"].setEnabled)
         section(tr("Меню игры"), card(self._switches("menu")))
-        section(tr("Эффекты"), card(self._switches("effects")))
+        section(tr("Эффекты"), card([
+            Row(tr("Сглаживание"), self.smooth, tr("SMAA чище на тонких линиях. FSR 3.1 собирает картинку из соседних кадров: меньше мерцания, но больше работы видеокарте")),
+            Row(tr("Дальность прорисовки"), self.far, tr("Дальние предметы и тени подробнее. Игра идёт медленнее"))] + self._switches("effects")))
         box.addStretch()
 
         self.keys_box, self.keys, self.key_rows = boxes[1], {}, {}
@@ -2641,6 +2831,19 @@ class Launcher(QWidget):
         self.b_keys = Pill(tr("Вернуть как было"), self.reset_keys, height=42)
         self.b_keys.setAccessibleName(tr("Вернуть клавиши по умолчанию"))
         self.key_list = None
+        s = self.switches["wheel"] = Switch(tr("Играть рулём"), self.cfg["wheel"])
+        s.toggled.connect(lambda on: self.set_cfg("wheel", on))
+        self.wheel_force = Segmented([f"{n}%" if n else tr("Нет") for n in wheel.FORCES], wheel.FORCES.index(self.cfg["wheel_force"]), inner=True)
+        self.wheel_force.changed.connect(lambda i: self.set_cfg("wheel_force", wheel.FORCES[i]))
+        self.b_wheel = Pill(tr("Настроить"), self.ask_wheel, height=42)
+        self.b_wheel.setAccessibleName(tr("Настроить руль"))
+        boxes[1].addWidget(label(tr("Руль"), "head"))
+        boxes[1].addWidget(card([
+            Row(tr("Играть рулём"), s, tr("Любой руль, который видит система: Logitech, Thrustmaster, Fanatec, Moza. Для игры он Logitech G27")),
+            Row(tr("Педали и кнопки"), self.b_wheel, tr("Кроме Logitech, педали нужно показать один раз")),
+            Row(tr("Сила отдачи"), self.wheel_force, tr("Начни с малого: мощный руль может ударить по рукам"))]))
+        boxes[1].addSpacing(14)
+        boxes[1].addWidget(label(tr("Клавиатура"), "head"))
         boxes[1].addWidget(self.key_map)
         boxes[1].addSpacing(4)
         boxes[1].addWidget(label(tr("Щёлкни по клавише на картинке или в списке, чтобы поменять её"), "head"))
@@ -2752,6 +2955,13 @@ class Launcher(QWidget):
         box.addWidget(Columns([cards[0], cards[3]], [cards[1], cards[2], fixed]))
         self.keys_box.insertWidget(self.keys_box.count() - 1, self.key_list)
         self._show_keys()
+
+    def ask_wheel(self):
+        if self.sheet:
+            self.sheet.close_()
+        if not os.path.exists(EXE):
+            return self.tell(tr("Руль"), tr("Сначала собери игру: руль проверяет она."))
+        self.sheet = WheelSheet(self, wheel.watch(EXE))
 
     def set_scheme(self, value):
         self.set_cfg("scheme", value)
@@ -3640,7 +3850,7 @@ class Launcher(QWidget):
     # ------------------------------------------------------------------ состояние
     def refresh_status(self):
         for mark, (_, path, _) in zip(self.marks, CHECKS):
-            mark.setText(tr("Есть") if os.path.exists(os.path.join(ROOT, path)) else tr("Нет"))
+            mark.setText(tr("Есть") if os.path.exists(os.path.join(ROOT, path.format(title=edition.now().title))) else tr("Нет"))
         self.step, names = next_step()
         busy = self.proc is not None
         self.b_setup.setEnabled(not busy)
@@ -3732,6 +3942,11 @@ class Launcher(QWidget):
             if var and val is not None:
                 env.append(f"{var}={val}")
         env.append(f"PS3RECOMP_RES_HEIGHT={self.cfg['resolution']}")
+        if self.cfg["aspect"] != "16:9":
+            env.append("PS3RECOMP_ASPECT=" + self.cfg["aspect"])
+        if self.cfg["smooth"] != "edges":
+            env += ["PS3RECOMP_AA=" + self.cfg["smooth"]] + (["MSA_MLAA=0"] if self.cfg["smooth"] == "off" else [])
+        env += wheel.environment(self.cfg)
         if self.cfg["game_lang"] != SYSTEM:
             env.append("PS3_LANG=" + self.cfg["game_lang"])
         if self.cfg["sharp_ui"]:            # буквы рисуются сразу в размере кадра, но не больше чем вдвое
@@ -3840,7 +4055,7 @@ class Launcher(QWidget):
         except (OSError, ValueError, StopIteration) as e:       # без профиля играть можно, а без игры нет
             trouble = tr("Профиль не применён: {}\n").format(e)
             if base:
-                env = [f"PS3_FILE_SWAP={UPDATE_FILE}={base}"] + env
+                env = [f"PS3_FILE_SWAP={update_file()}={base}"] + env
         self.start([*PORT, "run", str(self.cfg["seconds"]), *env], "play", {"RUN_TEE": "1"})
         if trouble:
             self.append(trouble)

@@ -12,7 +12,7 @@ DISC, UPD, FLASH, PORT_PPU_AVX2, PORT_SPU_AVX2, PORT_PGO."""
 import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import host
+import edition, host
 from host import ROOT, WINDOWS
 
 _local = os.path.join(ROOT, "tools", "local.env")
@@ -21,7 +21,6 @@ if os.path.exists(_local):
         _m = re.match(r"\s*(?:export\s+)?(\w+)=[\"']?(.*?)[\"']?\s*$", _line)
         if _m: os.environ.setdefault(_m[1], os.path.expandvars(_m[2]))
 
-GAME = "BCUS98242"
 COMMIT = "4e8f3ca"                               # ps3recomp under patches/ALL-repo-changes.patch
 MODULES = (("libsre", 0x30000000), ("libfont", 0x30100000), ("libfontFT", 0x30200000), ("libfreetype", 0x30300000))
 VFS = os.environ.get("VFS") or os.path.join(ROOT, "vfs")
@@ -71,7 +70,7 @@ def step_repo():
 def step_inputs():
     say("decrypted inputs")
     for d in ("elf", "firmware"): os.makedirs(at(d), exist_ok=True)
-    want = [("dev_hdd0/game/" + GAME + "/USRDIR/EBOOT", ".elf", ".BIN", at("elf", "EBOOT"))] + \
+    want = [("dev_hdd0/game/" + edition.now().title + "/USRDIR/EBOOT", ".elf", ".BIN", at("elf", "EBOOT"))] + \
            [("dev_flash/sys/external/" + m, ".prx", ".sprx", at("firmware", m)) for m, _ in MODULES]
     emulator = os.environ.get("RPCS3_BIN") or shutil.which("rpcs3")
     for d in host.rpcs3_homes():
@@ -101,8 +100,7 @@ def copy_tree(src, dst):
 def step_vfs():
     """vfs/ holds copies, the originals are only read: the game changes the times of its files."""
     say("the game's file system (vfs/)")
-    game = os.path.join(VFS, "dev_hdd0", "game", GAME)
-    for d in (os.path.join(VFS, "disc"), os.path.join(game, "USRDIR"), os.path.join(VFS, "dev_hdd0", "home", "00000001"), os.path.join(VFS, "dev_hdd1")):
+    for d in (os.path.join(VFS, "disc"), os.path.join(VFS, "dev_hdd0", "home", "00000001"), os.path.join(VFS, "dev_hdd1")):
         os.makedirs(d, exist_ok=True)
     disc = os.path.join(VFS, "disc", "PS3_GAME")
     if not os.path.exists(os.path.join(disc, "PARAM.SFO")):
@@ -110,9 +108,12 @@ def step_vfs():
         src = os.environ.get("DISC") or game_setup.look_nearby()
         if not src: sys.exit("no disc dump: set DISC=<folder with PS3_GAME>")
         game_setup.copy_disc(src)
+    title = edition.now().title
+    game = os.path.join(VFS, "dev_hdd0", "game", title)
+    os.makedirs(os.path.join(game, "USRDIR"), exist_ok=True)
     homes = host.rpcs3_homes()
     def first(*inside): return next((p for p in (os.path.join(h, *inside) for h in homes) if os.path.isdir(p)), None)
-    update = os.environ.get("UPD") or first("dev_hdd0", "game", GAME)
+    update = os.environ.get("UPD") or first("dev_hdd0", "game", title)
     names = [f"ms3patchv010{n}.psarc" for n in range(1, 7)]
     if update:
         for f in ["PARAM.SFO"] + [os.path.join("USRDIR", n) for n in names]:

@@ -503,12 +503,16 @@ static void pad_sdl_close(int p, int gone)
     pad_host_release(&s_host_state[p]);
 }
 
+/* MotorStorm port (port/wheel.cpp): a device the pads leave alone, the steering wheel; and what port 0 says, taken over by the wheel. */
+int (*g_pad_skip)(int device_index);
+int (*g_pad_fold)(unsigned buttons, int lx, int l2, int r2);
+
 /* Open every game controller SDL lists that no port has yet. */
 static void pad_sdl_scan(void)
 {
     const int n = SDL_NumJoysticks();   /* also refreshes sdl2-compat's index list */
     for (int idx = 0; idx < n; idx++) {
-        if (!SDL_IsGameController(idx)) continue;
+        if (!SDL_IsGameController(idx) || (g_pad_skip && g_pad_skip(idx))) continue;
         const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(idx);
         if (id < 0 || pad_sdl_port_of(id) >= 0) continue;
         const SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(idx);
@@ -903,6 +907,10 @@ static void pad_poll_backend(void)
 #elif PAD_BACKEND_SDL2
     if (!s_sdl_controllers[0]) pad_poll_keyboard_sdl();
     pad_add_cursor();
+    if (g_pad_fold && s_host_state[0].connected) {            /* the wheel is player 1: this controller only helps it */
+        PadHostState* h = &s_host_state[0];
+        if (g_pad_fold(h->buttons, h->analog_lx, h->trigger_l2, h->trigger_r2)) { pad_host_release(h); h->connected = 1; }
+    }
 #endif
     pad_track_assign();
     pad_unlock();

@@ -244,6 +244,8 @@ add_executable(${PROJECT_NAME}
     cores.cpp
     peek.cpp
     menu_cursor.cpp
+    wide.cpp
+    wheel.cpp
     osk.cpp
     neon.cpp
     mod_files.cpp
@@ -362,6 +364,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW)
     foreach(f 0077C6AC 00785228)
         target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_${f}P11ppu_context")
     endforeach()
+    # a wide screen: the scene's camera (wide.cpp)
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_006628E0P11ppu_context")
     # letters drawn as large as the picture is (game_fixes.cpp): reading the size at the end of a font's name
     target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=_Z13func_00AA3308P11ppu_context")
     # files changed by a mod and their old copies on the disk cache (mod_files.cpp)

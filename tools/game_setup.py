@@ -12,25 +12,26 @@ size and SHA-1 of each are written down here, so whatever arrives is checked bef
 import hashlib, json, os, shutil, subprocess, sys, urllib.error, urllib.request, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import dlc, hd_ui, host
+import dlc, edition, hd_ui, host
 from host import missing_tools
 from tongue import tr, decimal
 
 ROOT = dlc.ROOT
-TITLE = dlc.TITLE
 DISC = os.path.join(ROOT, "vfs/disc/PS3_GAME")
 LOADS = os.path.join(ROOT, "cache/updates")
 ELF = os.path.join(ROOT, "elf")
 FIRMWARE = os.path.join(ROOT, "firmware")
 RPCS3_HOME = os.path.join(ROOT, "cache/rpcs3-home")               # our own, the player's emulator is left alone
 MAIN = "USRDIR/ms3.psarc"
-BASE = "http://b0.ww.np.dl.playstation.net/tppkg/np/BCUS98242/BCUS98242_T7/e40bbc2179d8d789/"
-UPDATES = [  # version, bytes, SHA-1 without the last 32 bytes: that is how the packages are signed for
-    ("01.01", 209765376, "dc6e248304a5bb2d7f299a79042e557a6e3c5e59"), ("01.02", 134176624, "31c739e8ecc5e9885b9fe31287ceb2387b1e56d5"),
-    ("01.03", 11704192, "0a152551d25fde9daab544a0cd339309d33ffb3c"), ("01.04", 246061184, "3682389461d0af9fdb76d5958528d98086a5c04c"),
-    ("01.05", 43421312, "65dd946868ffde0be85a12fb8f75db4c292e8d6c"), ("01.06", 35182368, "51cd86e4e9da8ad95c4837e65d9cc2589809e1d9")]
+UPDATES = edition.now().updates                                   # version, bytes, SHA-1; the versions are the same in every edition
 NEEDED = "01.06"                                                  # the port is made from this program
 MODULES = ("libsre", "libfont", "libfontFT", "libfreetype")
+
+
+def _follow(e):
+    global UPDATES
+    UPDATES = e.updates
+edition.follow(_follow)
 
 
 class SetupError(Exception): pass
@@ -74,7 +75,7 @@ def trouble_with(game):
     """Why this folder cannot be used, or an empty text."""
     title = read_sfo(os.path.join(game, "PARAM.SFO")).get("TITLE_ID", "")
     if not title: return tr("в папке нет PARAM.SFO: диск скопирован не полностью")
-    if title != TITLE: return tr("это другое издание игры ({}), порт сделан из американского {}").format(title, TITLE)
+    if title not in edition.EDITIONS: return tr("такое издание игры ({}) порт не знает, подходят: {}").format(title, ", ".join(edition.EDITIONS))
     with open(os.path.join(game, MAIN), "rb") as f:
         if f.read(4) != b"PSAR": return tr("файлы зашифрованы: диск нужно скопировать с расшифровкой")
     return ""
@@ -117,10 +118,13 @@ def copy_disc(folder, say=quiet, stop=never):
                 done += size
                 say(tr("Копирую игру: {} из {}").format(gb(done), gb(total)), done / total)
             if stop(): raise Stopped
+        before, new = edition.installed(ROOT), read_sfo(os.path.join(part, "PARAM.SFO"))["TITLE_ID"]
         old = DISC + ".old"
         shutil.rmtree(old, ignore_errors=True)
         if os.path.isdir(DISC): os.rename(DISC, old)
         os.rename(part, DISC)
+        edition.swap(before, new, ROOT)
+        edition.changed()
         shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(part, ignore_errors=True)
@@ -146,7 +150,7 @@ def to_load(want=NEEDED):
     return [u for u in UPDATES if have < u[0] <= want]
 
 
-def address(v): return BASE + f"UP9000-BCUS98242_00-MS3APOCALYPSE000-A{v.replace('.', '')}-V0100-PE.pkg"
+def address(v): return edition.EDITIONS[dlc.TITLE].address(v)
 
 
 def checked(path, size, digest, stop=never):
@@ -163,7 +167,7 @@ def checked(path, size, digest, stop=never):
 
 
 def load(v, size, digest, say=quiet, stop=never):
-    return fetch(address(v), f"{v}.pkg", size, lambda p: checked(p, size, digest, stop), tr("обновление {}").format(v), lambda have: say(v, have), stop)
+    return fetch(address(v), f"{dlc.TITLE}-{v}.pkg", size, lambda p: checked(p, size, digest, stop), tr("обновление {}").format(v), lambda have: say(v, have), stop)
 
 
 def fetch(url, name, size, good, what, say, stop=never):
@@ -202,7 +206,7 @@ def fetch(url, name, size, good, what, say, stop=never):
 def unpack(path, v):
     """Files of the update into the game's folder; PARAM.SFO last, so that a half never looks whole."""
     p = dlc.Pkg(path)
-    if p.title() != TITLE: raise SetupError(tr("это обновление для другой игры"))
+    if p.title() != dlc.TITLE: raise SetupError(tr("это обновление для другой игры"))
     if dlc.sfo(p.read("PARAM.SFO")).get("APP_VER") != v: raise SetupError(tr("в пакете другая версия"))
     top = os.path.realpath(dlc.GAME)
     for n in sorted(p.items, key=lambda n: n == "PARAM.SFO"):

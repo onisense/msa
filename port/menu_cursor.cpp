@@ -20,6 +20,7 @@
 #include <cstring>
 
 extern "C" void ps3_indirect_call(ppu_context*);
+extern "C" double rsx_vk_wide(void);
 extern "C" void __real__Z13func_0077C6ACP11ppu_context(ppu_context*);
 extern "C" void __real__Z13func_00785228P11ppu_context(ppu_context*);
 
@@ -405,7 +406,8 @@ extern "C" void msa_cursor_window(SDL_Window* win, unsigned pw, unsigned ph, con
             int w = 0, h = 0; SDL_GetWindowSize(win, &w, &h); if (w < 1 || h < 1 || !pw || !ph) return;
             float vw = (float)w, vh = (float)h; const float a = (float)pw / (float)ph;
             if (vw > vh * a) vw = vh * a; else vh = vw / a;
-            place(((float)e->motion.x - ((float)w - vw) * .5f) / vw, ((float)e->motion.y - ((float)h - vh) * .5f) / vh, true);
+            static const float wide = (float)rsx_vk_wide();              /* the menus stand in the middle 16:9 of a wide picture */
+            place((((float)e->motion.x - ((float)w - vw) * .5f) / vw - .5f) * wide + .5f, ((float)e->motion.y - ((float)h - vh) * .5f) / vh, true);
         }
         else if (e->type == SDL_MOUSEBUTTONDOWN) { m_moved = now_ms(); if (e->button.button == SDL_BUTTON_LEFT) { m_left++; m_held = true; } else if (e->button.button == SDL_BUTTON_RIGHT) m_right++; }
         else if (e->type == SDL_MOUSEBUTTONUP) { if (e->button.button == SDL_BUTTON_LEFT) m_held = false; }

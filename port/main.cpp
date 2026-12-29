@@ -95,6 +95,7 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
 void     ps3_load_prx_modules(void);
 
 extern const char* ppu_vfs_root;              /* host dir the PS3 mount points map into */
+const char* cellGame_get_title_id(void);
 void     cellGame_init_from_paramsfo(const char* sfo_path);  /* cellGame.c: real title id/category */
 void     cellfs_add_path_mapping(const char* ps3_prefix, const char* host_path); /* libs/filesystem/cellFs.c */
 void     port_hang_watchdog_start(void);       /* port/diag.cpp: PS3_HANG_DUMP=<s> */
@@ -592,12 +593,15 @@ static void code_on_large_pages()
 }
 #endif
 
+int msa_wheel_watch();
+
 int main(int argc, char** argv)
 {
 #if defined(__linux__)
     code_on_large_pages();
 #endif
     if (spu_jobreplay()) return 0;       /* PS3_JOBREPLAY, spu_jobrec.c: does not return when asked for */
+    if (argc == 2 && !strcmp(argv[1], "--wheel-watch")) return msa_wheel_watch();      /* for the launcher */
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
@@ -655,7 +659,7 @@ int main(int argc, char** argv)
          * then misses shaderpatch.rpk. Category "GD" leaves the disc game type alone. */
         const char* hdd0 = getenv("PS3_HDD0_ROOT");
         if (hdd0 && *hdd0) {
-            snprintf(sfo, sizeof sfo, "%s/game/BCUS98242/PARAM.SFO", hdd0);
+            snprintf(sfo, sizeof sfo, "%s/game/%s/PARAM.SFO", hdd0, cellGame_get_title_id());
             cellGame_init_from_paramsfo(sfo);
         }
     }

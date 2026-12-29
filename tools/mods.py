@@ -8,14 +8,21 @@ A mod is an archive (zip, 7z), a folder, a single file of the game under its own
 that differ from the original 01.06 are taken, so several such mods work together."""
 import difflib, hashlib, io, json, os, re, shutil, struct, subprocess, sys, tempfile, weakref, xml.dom.minidom, xml.parsers.expat, zipfile, zlib
 from concurrent.futures import ThreadPoolExecutor
-import host
+import edition, host
 from tongue import tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DISC = os.path.join(ROOT, "vfs/disc/PS3_GAME/USRDIR/ms3.psarc")
-UPD = os.path.join(ROOT, "vfs/dev_hdd0/game/BCUS98242/USRDIR/ms3patchv01%02d.psarc")
-BASE = UPD % 6
 PATCH = "ms3patchv0106.psarc"
+
+
+def _follow(e):
+    global UPD, BASE
+    UPD = os.path.join(ROOT, "vfs/dev_hdd0/game", e.title, "USRDIR/ms3patchv01%02d.psarc")
+    BASE = UPD % 6
+edition.follow(_follow)
+
+
 FOLDER = os.path.join(os.path.dirname(ROOT), "mods")
 NOTES = os.path.join(ROOT, "cache/mods.json")
 KINDS = (".zip", ".7z", ".psarc", ".rar")

@@ -132,6 +132,7 @@ typedef struct {
     unsigned ids;                   /* objects; [0] is the world */
     float (*was)[16];               /* a point of object i in this frame -> the same point in the last one */
     int   still;                    /* a cut: nothing to go by */
+    int   split;                    /* more than one camera in the frame */
 } rsx_be_warp;
 
 typedef struct rsx_draw_backend {
@@ -387,6 +388,8 @@ typedef struct rsx_draw_backend {
     void (*warp_tag)(void* user, u32 id);
     int  (*warp_scene)(void* user, u32 color, u32 depth, const rsx_be_warp* w, u32 layer[2]);
     void (*warp_publish)(void* user, u32 surface, int scene, u64 ns);
+    /* Optional: the camera and the objects of the scene that is put on the display buffer next (FSR's motion vectors). */
+    void (*scene_motion)(void* user, u32 depth, const rsx_be_warp* w);
     int vs_reads_textures;      /* a vertex program may read the units of bind_textures too (Texture2D[16] at t0) */
 } rsx_draw_backend;
 

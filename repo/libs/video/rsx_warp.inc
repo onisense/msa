@@ -14,7 +14,7 @@
 #define WP_IDS  256u
 typedef struct { u64 key, loose; u32 next, lnext, used; float m[16]; } wp_draw;
 static struct {
-    int on; double hz;
+    int on, frames; double hz;                               /* frames: pictures in between, not only what FSR needs */
     wp_draw d[2][WP_MAX]; u32 head[2][WP_HASH], lhead[2][WP_HASH], n[2], cur;
     float eye[2][3], view[2][16]; int seen[2];               /* the camera of the scene; seen: there was one */
     rsx_be_warp w; float was[WP_IDS][16], at[WP_IDS][3]; u32 ids, depth;
@@ -29,7 +29,7 @@ static void wp_frame_reset(void)
 {
     const u32 c = W.cur;
     memset(W.head[c], 0xFF, sizeof W.head[c]); memset(W.lhead[c], 0xFF, sizeof W.lhead[c]);
-    W.n[c] = 0; W.seen[c] = 0; W.ids = 1; W.depth = 0; W.hud = W.bad = 0; W.disp = 0;
+    W.n[c] = 0; W.seen[c] = 0; W.ids = 1; W.depth = 0; W.hud = W.bad = 0; W.disp = 0; W.w.split = 0;
 }
 /* now^-1 * was: a point of the object in this frame -> the same point in the last. Scale included. */
 static int wp_back(const float* a, const float* b, float* o)
@@ -74,6 +74,12 @@ static u32 wp_object(const rec_draw* d)
         if (!W.w.still) for (int i = 0; i < 3; i++) W.was[0][12 + i] = W.eye[c][i] - W.eye[l][i];
     }
     W.depth = d->depth;
+    if (memcmp(W.w.viewport, d->vp, 16)) {
+        static int said;
+        if (said++ < 6) fprintf(stderr, "[warp] a second view: %.0f %.0f %.0f %.0f beside %.0f %.0f %.0f %.0f, %u targets\n", d->vp[0], d->vp[1], d->vp[2], d->vp[3],
+                                W.w.viewport[0], W.w.viewport[1], W.w.viewport[2], W.w.viewport[3], d->n_targets);
+        W.w.split = 1;
+    }
     if (W.n[c] == WP_MAX) return 0;
     fg_draw key; fg_keys(d, &key);
     const u32 h = (u32)(key.key >> 20) & (WP_HASH - 1u);
@@ -158,7 +164,8 @@ static void wp_publish(u32 surf)
 {
     const int scene = W.hud && !W.bad && surf == W.disp;
     W.st_bad += !scene;
-    A.real->warp_publish(A.real->user, s_map[surf], scene, now_ns());
+    if (W.frames) A.real->warp_publish(A.real->user, s_map[surf], scene, now_ns());
+    else A.real->present(A.real->user, s_map[surf]);
     STORE(&A.presents_done, A.presents_done + 1u); gate_wake(&A.sync, 1);
     W.st_frames++; W.st_ids += W.ids - 1u;
     W.cur ^= 1u;
@@ -197,10 +204,14 @@ static int wp_see(u32 op, void* p, u64 at, u32 size)
         if (t0) W.st_ns += now_ns() - t0;
     }
     if (op == OP_PRESENT) { wp_publish(*(u32*)p); return 0; }
-    run(op, p);
-    if (op == OP_BLIT && (((rec_blit*)p)->linear & RSX_BE_BLIT_EDGES) && W.seen[W.cur] && W.depth && s_map[W.depth]) {
-        const rec_blit* r = p;
+    const int scene = op == OP_BLIT && (((rec_blit*)p)->linear & RSX_BE_BLIT_EDGES) && W.seen[W.cur] && W.depth && s_map[W.depth];
+    if (scene) {
         W.w.ids = W.ids; W.w.was = W.was;
+        if (A.real->scene_motion) A.real->scene_motion(A.real->user, s_map[W.depth], &W.w);
+    }
+    run(op, p);
+    if (scene && W.frames) {
+        const rec_blit* r = p;
         for (u32 i = 0; i < 4u; i++) { W.w.src[i] = (float)r->s[i]; W.w.dst[i] = (float)r->d[i]; }
         W.disp = r->dst; W.bad = 0;
         W.hud = A.real->warp_scene(A.real->user, s_map[r->dst], s_map[W.depth], &W.w, W.layer);
@@ -211,7 +222,9 @@ static int wp_init(void)
 {
     const char *e = getenv("PS3RECOMP_FRAME_GEN"), *w = getenv("PS3RECOMP_FRAME_GEN_WARP");
     W.hz = e ? atof(e) : 0;
-    if (W.hz < 30 || (w && *w == '0') || !A.real->warp_start) return 0;
+    const char* aa = getenv("PS3RECOMP_AA");
+    W.frames = W.hz >= 30 && !(w && *w == '0') && A.real->warp_start;
+    if (!W.frames && (W.hz >= 30 || !aa || strcmp(aa, "fsr") || !A.real->scene_motion)) return 0;
     if ((e = getenv("PS3RECOMP_WARP_STATS"))) W.stats = atoi(e);
     return W.on = 1;
 }
@@ -220,7 +233,9 @@ static int wp_ready(void)
 {
     static int st;
     if (!st) {
-        st = A.real->warp_start(A.real->user, W.hz) ? 1 : -1;
+        const char* aa = getenv("PS3RECOMP_AA");
+        if (W.frames) W.frames = A.real->warp_start(A.real->user, W.hz);
+        st = W.frames || (aa && !strcmp(aa, "fsr") && A.real->scene_motion) ? 1 : -1;
         memset(W.head, 0xFF, sizeof W.head); memset(W.lhead, 0xFF, sizeof W.lhead); wp_frame_reset();
     }
     return st > 0;

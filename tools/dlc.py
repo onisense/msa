@@ -11,17 +11,25 @@ not DLC). What was installed is written down, so it can be taken out again.
 Licenses are not touched. Free packs (license type 3) open by themselves; the port cannot open the others yet:
 their .rap is only checked and kept where a console keeps it."""
 import hashlib, json, os, re, struct, sys, weakref
-import host
+import edition, host
+from edition import sfo
 from tongue import tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TITLE = "BCUS98242"
-GAME = os.path.join(ROOT, "vfs/dev_hdd0/game", TITLE)
 EXDATA = os.path.join(ROOT, "vfs/gamedata/dev_hdd0/home/00000001/exdata")
 STATE = os.path.join(ROOT, "dlc/installed.json")
 ART = os.path.join(ROOT, "dlc/art")
 RETAIL = bytes.fromhex("2E7B71D7C9C9A14EA3221F188828B8F8")      # the public key of the package format, the same for all
 LIMIT = 4 << 30
+
+
+def _follow(e):
+    global TITLE, GAME, PACKS
+    TITLE, GAME = e.title, os.path.join(ROOT, "vfs/dev_hdd0/game", e.title)
+    PACKS = {e.title, e.lead}                                    # the second European edition takes the packs of the first
+edition.follow(_follow)
+
+
 SKIP = {"PARAM.SFO", "ICON0.PNG", "ICON1.PAM", "PIC0.PNG", "PIC1.PNG", "PIC2.PNG", "SND0.AT3", "PS3LOGO.DAT"}  # its page in the console's menu
 
 # Which car a pack opens: the game's own table, /data/databases/vehicles.xml.
@@ -96,16 +104,6 @@ def clean(name):
     return "/".join(parts)
 
 
-def sfo(d):
-    if d[:4] != b"\0PSF": return {}
-    keys, data, n = struct.unpack("<III", d[8:20])
-    out = {}
-    for i in range(n):
-        k, fmt, size, _, off = struct.unpack("<HHIII", d[20 + i * 16:36 + i * 16])
-        if fmt == 0x204: out[d[keys + k:].split(b"\0")[0].decode("latin1")] = d[data + off:data + off + size].split(b"\0")[0].decode("utf-8", "replace")
-    return out
-
-
 def license_of(data):
     """0 not a protected file, 1 and 2 need the player's own license, 3 free."""
     return struct.unpack(">I", data[8:12])[0] & 3 if data[:4] == b"NPD\0" and len(data) >= 0x40 else 0
@@ -132,7 +130,7 @@ def install(path):
     if path.lower().endswith(".rap"): return install_rap(path)
     p = Pkg(path)
     title = p.title()
-    if title != TITLE: raise DlcError(tr("это пакет для {}, а игра здесь {}").format(title or tr('другой игры'), TITLE))
+    if title not in PACKS: raise DlcError(tr("это пакет для {}, а игра здесь {}").format(title or tr('другой игры'), TITLE))
     if not os.path.isdir(os.path.join(GAME, "USRDIR")): raise DlcError(tr("сначала нужно обновление игры 01.06"))
     st = state()
     name = os.path.splitext(os.path.basename(path))[0]

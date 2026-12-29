@@ -60,7 +60,8 @@ In-between frames are extra pictures made from the last finished one, moved on b
 - **One launcher** that prepares, builds and starts the game, in English and Russian
 - **Mods**: drop a zip, 7z, rar or `.psarc` in, order them with the mouse. The game's own files are never changed
 - **Controls**: keyboard, mouse and gamepad, every key can be changed, the mouse works in the game's menus
-- **Resolution up to 4K**, edge smoothing, switches for motion blur and ambient occlusion
+- **Steering wheels with force feedback**: the game sees a Logitech G27, whatever yours is. Pedals and buttons are set up in the launcher
+- **Resolution up to 4K**, wide screens 21:9 and 32:9, anti-aliasing with SMAA or FSR 3.1, a greater draw distance, switches for motion blur and ambient occlusion
 - **Profile**: your nickname, its colour and a picture of your own in the game
 - **DLC and saves**: installs packs you own, keeps copies of your saves
 - 14 languages of the game itself
@@ -81,9 +82,9 @@ In-between frames are extra pictures made from the last finished one, moved on b
 | Memory | 16 GB, for building; with less it builds slowly or not at all |
 | Disk | about **30 GB** free: the port keeps its own copy of the game (about 19 GB) |
 | System | Windows 10 or 11, or a current Linux |
-| From you | a dump of your disc `BCUS98242` (a folder with `PS3_GAME`), Sony's `PS3UPDAT.PUP` and the [RPCS3](https://rpcs3.net) program, which unpacks it |
+| From you | a dump of your disc (a folder with `PS3_GAME`): USA `BCUS98242`, Europe `BCES00484` or `BCES01104`, Asia `BCAS20160`, Sony's `PS3UPDAT.PUP` and the [RPCS3](https://rpcs3.net) program, which unpacks it |
 
-Other regional versions of the game are not supported.
+All four editions run the same 01.06 program. Only the American disc has been played through races here; the other three were started up to the main menu with the American disc's files. Any other edition is refused by the launcher.
 
 ## Installing
 
@@ -113,7 +114,10 @@ Then the button says **Play**. On a track you have not driven yet the first seco
 - A steady 60 fps on **every** track with 16 cars is not reached yet, see the numbers above
 - Windows: tested under Wine only. RPCN sign-in and the redrawn menu pictures by neural network are Linux only for now
 - Online: the menus and the sign-in are there, but **online races have never been tested**
-- Split screen, AMD and Intel graphics have hardly been tested
+- Wheels: tested with a made-up wheel only, never with a real one. Start with a low force
+- FSR 3.1 runs at full resolution, as anti-aliasing; there are no upscaling modes
+- Split screen does not work yet: the second player cannot join
+- AMD and Intel graphics have hardly been tested
 - 3D television mode and the PlayStation Eye camera are not supported
 
 Found something? [Open an issue](https://github.com/onisense/msa/issues) with your system, graphics card, the track, and the newest file from `logs/` (it can contain folder names of your computer: have a look before you attach it).
@@ -149,6 +153,8 @@ and races at 30 fps with a proper picture. From there onisense took it to where 
 This port also stands on the work of:
 
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and [its contributors](repo/CONTRIBUTORS.md), MIT
+- [nynjardin's port](https://github.com/nynjardin/motorstorm-apocalypse-recomp), MIT: how the game talks to a wheel, where the camera takes the shape of the screen, the values for the draw distance
+- [FidelityFX FSR 3.1](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) by AMD and [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez and others, both MIT; the licences are in [THIRD_PARTY.md](THIRD_PARTY.md)
 - illusion, for the RPCS3 patches that showed where the frame limit and the intro are
 - [MotorStorm World Online](https://discord.gg/motorstorm-world-online-1050059057274306610), the community server; its logo belongs to it
 - the counter and the on-screen keyboard use Noto Sans by Google (SIL Open Font License 1.1); the optional menu upscaler is [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN), downloaded only when you ask for it
@@ -156,6 +162,6 @@ This port also stands on the work of:
 
 ## Licence
 
-The code here is under the [MIT licence](LICENSE); ps3recomp keeps [its own](repo/LICENSE). The Windows package also contains LLVM, CMake, Ninja, Python, Qt, SDL and FFmpeg with their licences in `toolchain/` and `python/`.
+The code here is under the [MIT licence](LICENSE); ps3recomp keeps [its own](repo/LICENSE), other people's parts theirs ([THIRD_PARTY.md](THIRD_PARTY.md)). The Windows package also contains LLVM, CMake, Ninja, Python, Qt, SDL and FFmpeg with their licences in `toolchain/` and `python/`.
 
 MotorStorm is a trademark of Sony Interactive Entertainment. This project is not connected with or endorsed by Sony or Evolution Studios. Please own the game you play.

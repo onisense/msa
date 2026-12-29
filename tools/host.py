@@ -2,7 +2,7 @@
 import ctypes, os, shutil, signal, subprocess, sys, zipfile
 
 WINDOWS = sys.platform == "win32"
-VERSION = "0.1.0"                                # a Beta
+VERSION = "0.2.0"                                # a Beta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KIT = os.path.join(ROOT, "toolchain")          # the Windows package brings its own compiler and libraries
 EXT = ".exe" if WINDOWS else ""

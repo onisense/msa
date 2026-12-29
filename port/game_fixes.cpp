@@ -32,6 +32,7 @@
 
 extern "C" {
 void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
+const char* cellGame_get_title_id(void);
 int32_t cellGameBootCheck(uint32_t* type, uint32_t* attributes, void* size, char* dirName);
 }
 
@@ -45,7 +46,7 @@ static bool update_installed()
     const char* hdd0 = getenv("PS3_HDD0_ROOT");
     if (!hdd0 || !*hdd0) return false;
     char p[1024];
-    snprintf(p, sizeof p, "%s/game/BCUS98242/PARAM.SFO", hdd0);
+    snprintf(p, sizeof p, "%s/game/%s/PARAM.SFO", hdd0, cellGame_get_title_id());
     struct stat st;
     return stat(p, &st) == 0;
 }
@@ -1122,6 +1123,7 @@ static void option_bool(ppu_context* ctx)
 }
 
 void msa_osk_register();
+void msa_wheel_register();
 extern "C" void port_register_game_fixes(void)
 {
     /* MSA_SKIP_INTRO=1: straight past the logo and the opening film. RPCS3's "Skip Intro" patch for 01.06 by "illusion"
@@ -1131,6 +1133,7 @@ extern "C" void port_register_game_fixes(void)
         else fprintf(stderr, "[port] MSA_SKIP_INTRO: not the executable this was made for\n");
     }
     ppu_register_function(0x002730E0u, option_bool);
+    msa_wheel_register();
     if (s_order_n || getenv("PS3_TIMELINE")) { ppu_register_function(0x00639798u, jobs_push); g_ppu_sleep_hook = order_sleep; }
     switch (s_late_at) {
     case 1: ppu_register_function(0x0044D0B4u, at_0044D0B4); break;
