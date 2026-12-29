@@ -136,14 +136,22 @@ A current clang (23 or later) also uses the profile `port/port.profdata` that co
 | `packaging/`, `tools/dev/` | how the packages, pictures and tests are made |
 | `patches/`, `NOTES.md` | the first, Direct3D 12 version from November 2026, kept for reference: this version does not use them |
 
-## Credits and licence
+## Credits
+
+<p align="center">
+<a href="https://github.com/onisense"><img src="docs/credits-onisense.svg" alt="onisense, author of the port: started and leads the project, the port for Windows and Linux, the launcher and its design, play testing" width="49%"></a>
+<a href="https://github.com/Killeboi"><img src="docs/credits-killeboi.svg" alt="Killeboi, thank you for the help: fixes for intro videos, fonts and replacing files in the first version, picture fixes for races, and findings from their port of the European version" width="49%"></a>
+</p>
+
+This port also stands on the work of:
 
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and [its contributors](repo/CONTRIBUTORS.md), MIT
-- [Killeboi](https://github.com/Killeboi) for patches to the first, Direct3D 12 version of this project, and everyone else who [contributed](https://github.com/onisense/msa/graphs/contributors)
 - illusion, for the RPCS3 patches that showed where the frame limit and the intro are
 - [MotorStorm World Online](https://discord.gg/motorstorm-world-online-1050059057274306610), the community server; its logo belongs to it
 - the counter and the on-screen keyboard use Noto Sans by Google (SIL Open Font License 1.1); the optional menu upscaler is [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN), downloaded only when you ask for it
 - RPCS3 for its documentation of the console and for unpacking the firmware; SDL, FFmpeg, glslang, Qt for Python, LLVM and llvm-mingw, each under its own licence
+
+## Licence
 
 The code here is under the [MIT licence](LICENSE); ps3recomp keeps [its own](repo/LICENSE). The Windows package also contains LLVM, CMake, Ninja, Python, Qt, SDL and FFmpeg with their licences in `toolchain/` and `python/`.
 

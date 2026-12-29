@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docs/hero.svg and docs/fps.svg for the README, in the launcher's colours. The numbers are measured ones: see the README's table."""
+"""docs/hero.svg, docs/fps.svg and the cards of the credits for the README, in the launcher's colours. The numbers are measured ones: see the README's table."""
 import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BG, CARD, FIELD, LINE, MUTED, TEXT = "#060606", "#171717", "#292929", "#2c2c2c", "#b6b6b6", "#ffffff"
@@ -50,6 +50,21 @@ def fps():
     return svg(1200, end + 66, b, "Average fps and slowest second on 20 festival tracks with 16 cars")
 
 
+def person(name, role, color, lines):
+    """One card of the credits; two stand side by side, so the letters are large."""
+    b = [f'<circle cx="92" cy="96" r="48" fill="{color}"/>', text(92, 113, name[0].upper(), 48, BG, 700, "middle"),
+         text(164, 90, name, 42, TEXT, 600), f'<rect x="164" y="108" width="{28 + round(len(role) * 10.4)}" height="38" rx="19" fill="{FIELD}"/>', text(178, 134, role, 22, color, 500),
+         f'<rect x="28" y="176" width="544" height="{len(lines) * 42 + 32}" rx="24" fill="{CARD}"/>']
+    for i, line in enumerate(lines):
+        y = 224 + i * 42
+        b += [f'<rect x="52" y="{y - 12}" width="18" height="8" rx="4" fill="{color}"/>', text(84, y, line, 23)]
+    return svg(600, 176 + len(lines) * 42 + 60, b, f"{name}: {role}. " + ". ".join(lines))
+
+
+PEOPLE = {"onisense": ("onisense", "author of the port", MINT, ["Started and leads the project", "The port for Windows and Linux", "The launcher and its design", "Play testing"]),
+          "killeboi": ("Killeboi", "thank you for the help", PINK, ["Intro videos in the first version", "Font size and file replacing fixes", "Picture fixes offered for races", "Findings from their European port"])}
+
+
 def table():
     rows = ["| Track | Seconds 9-19 | Seconds 20-30 | Slowest second |", "|---|---:|---:|---:|"]
     return "\n".join(rows + [f"| {n} | {a:.1f} | {c:.1f} | {low} |" for n, a, c, low in RUNS])
@@ -58,5 +73,5 @@ def table():
 if __name__ == "__main__":
     if sys.argv[1:] == ["table"]: print(table())
     else:
-        for name, made in (("hero", hero()), ("fps", fps())):
+        for name, made in (("hero", hero()), ("fps", fps()), *(("credits-" + k, person(*v)) for k, v in PEOPLE.items())):
             with open(os.path.join(ROOT, "docs", name + ".svg"), "w", encoding="utf-8") as f: f.write(made)
